@@ -527,11 +527,13 @@ svg { flex: none; }
 .ev-resize { position: absolute; left: 0; right: 0; z-index: 2; height: 7px; cursor: ns-resize; touch-action: none; }
 .ev-resize[data-edge="start"] { top: 0; }
 .ev-resize[data-edge="end"] { bottom: 0; }
-.ev-resize::after { content: ""; position: absolute; left: 50%; width: 22px; height: 3px; margin-left: -11px; border-radius: 2px; background: var(--c); opacity: 0; transition: opacity .15s; }
+.ev-resize::after { content: ""; position: absolute; left: 50%; width: 22px; height: 3px; border-radius: 2px; background: var(--c); opacity: 0; transform: translateX(-50%); transition: opacity .15s, width .35s cubic-bezier(.34, 1.56, .64, 1), height .35s cubic-bezier(.34, 1.56, .64, 1); }
 .ev-resize[data-edge="start"]::after { top: 2px; }
 .ev-resize[data-edge="end"]::after { bottom: 2px; }
-.ev-block:hover .ev-resize::after, .ev-block[data-resizing="true"] .ev-resize::after { opacity: .55; }
-.ev-block[data-resizing="true"] { z-index: 5; cursor: ns-resize; box-shadow: inset 3px 0 0 var(--c), 0 0 0 2px var(--c), 0 8px 20px #3a2f1f2e; }
+.ev-block:hover .ev-resize::after { opacity: .55; }
+.ev-resize:hover::after { width: 30px; opacity: .8; }
+.ev-block[data-resizing="true"] .ev-resize::after { width: 38px; height: 4px; opacity: .9; }
+.ev-block[data-resizing="true"] { z-index: 5; cursor: ns-resize; box-shadow: inset 3px 0 0 var(--c), 0 0 0 2px var(--c), 0 14px 30px #3a2f1f33; transition: background .15s, box-shadow .25s cubic-bezier(.34, 1.56, .64, 1); }
 .ev-time, .ev-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
 
 /* Proposals: same place, visibly "not settled yet" */

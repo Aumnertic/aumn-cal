@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { animate, motion, useMotionValue } from "motion/react";
 import { getState, setState, useCal } from "../store";
 import { displayEvents, openEventEditor, openTodoEditor, resizeEvent, scheduleTodo, selectDay, setMode, toggleTodo } from "../actions";
 import { addDays, clock, dayOfMonth, durationLabel, getZone, instant, localParts, occurs, today, weekdayLabel } from "../time";
@@ -23,6 +23,12 @@ export function openCard(event: Ev, target: Element) {
 /* ── Event block in the time grid ────────────────────────── */
 
 type Edge = "start" | "end";
+const SETTLE = { type: "spring", stiffness: 560, damping: 20, mass: 0.8 } as const;
+/** Beyond [min, max] the value keeps moving, but with growing resistance (at most `give` px). */
+const rubber = (v: number, min: number, max: number, give = 28) =>
+  v < min ? min - give * (1 - Math.exp((v - min) / (give * 2.5)))
+  : v > max ? max + give * (1 - Math.exp((max - v) / (give * 2.5)))
+  : v;
 
 function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes }: { event: Ev; day: string; top: number; height: number; lane: number; lanes: number }) {
   const selected = useCal((s) => s.card?.event.key === event.key);
@@ -34,11 +40,23 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
   const to = event.end.date === day ? event.end.minute : 1440;
   const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && !!getState().token;
   const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
-  const resize = useRef<{ edge: Edge; col: HTMLElement; moved: boolean } | null>(null);
+  const resize = useRef<{ edge: Edge; col: HTMLElement; grab: number; startY: number; moved: boolean } | null>(null);
   const latest = useRef<{ start: number; end: number } | null>(null);
   const suppressClick = useRef(false);
 
-  const top = preview ? axis.toY(preview.start) + 1 : baseTop;
+  // Geometry lives in motion values: the dragged edge tracks the pointer 1:1 (no re-render per
+  // frame), and every other change — release, save, layout shifts — springs into place.
+  const topMv = useMotionValue(baseTop);
+  const heightMv = useMotionValue(baseHeight);
+  const settle = (top: number, height: number) => {
+    animate(topMv, top, SETTLE);
+    animate(heightMv, height, SETTLE);
+  };
+  useEffect(() => {
+    if (!resize.current) settle(baseTop, baseHeight);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseTop, baseHeight]);
+
   const height = preview ? Math.max(18, axis.toY(preview.end) - axis.toY(preview.start) - 2) : baseHeight;
   const compact = height < 38;
   const shownStart = preview ? clock(preview.start) : startsHere ? event.start.time : "00:00";
@@ -54,20 +72,37 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
         e.stopPropagation();
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        resize.current = { edge, col: e.currentTarget.closest(".tg-col") as HTMLElement, moved: false };
+        const col = e.currentTarget.closest(".tg-col") as HTMLElement;
+        const edgeY = edge === "end" ? axis.toY(to) : axis.toY(from);
+        // Keep the grab offset so the edge doesn't jump to the pointer on the first move.
+        resize.current = { edge, col, grab: edgeY - (e.clientY - col.getBoundingClientRect().top), startY: e.clientY, moved: false };
       }}
       onPointerMove={(e) => {
         const r = resize.current;
         if (!r) return;
-        const raw = axis.fromY(e.clientY - r.col.getBoundingClientRect().top);
-        const minute = Math.max(0, Math.min(1440, Math.round(raw / SNAP) * SNAP));
+        if (!r.moved && Math.abs(e.clientY - r.startY) < 3) return;
+        r.moved = true;
+        const y = e.clientY - r.col.getBoundingClientRect().top + r.grab;
+        const minute = Math.max(0, Math.min(1440, Math.round(axis.fromY(y) / SNAP) * SNAP));
+        const fromY = axis.toY(from), toY = axis.toY(to);
+        // Past the shortest length or the day's edge the edge stretches like rubber: a long pull
+        // past midnight, only a slight squish past the minimum (blocks never render under 18px).
+        if (r.edge === "end") {
+          const minY = Math.max(axis.toY(from + SNAP), fromY + 20);
+          const endY = y < minY ? rubber(y, minY, Infinity, 6) : rubber(y, -Infinity, axis.height);
+          heightMv.set(endY - fromY - 2);
+        } else {
+          const maxY = Math.min(axis.toY(to - SNAP), toY - 20);
+          const startY = y > maxY ? rubber(y, -Infinity, maxY, 6) : rubber(y, 0, Infinity);
+          topMv.set(startY + 1);
+          heightMv.set(toY - startY - 2);
+        }
         const next = r.edge === "end"
           ? { start: from, end: Math.max(from + SNAP, minute) }
           : { start: Math.min(to - SNAP, minute), end: to };
-        if (!r.moved && next.start === from && next.end === to) return;
-        r.moved = true;
+        const prev = latest.current;
         latest.current = next;
-        setPreview(next);
+        if (!prev || prev.start !== next.start || prev.end !== next.end) setPreview(next);
       }}
       onPointerUp={(e) => {
         const r = resize.current;
@@ -78,9 +113,12 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
         const p = latest.current;
         latest.current = null;
         setPreview(null);
-        if (p) void resizeEvent(event, (p.start - from) * 60_000, (p.end - to) * 60_000);
+        if (!p) return settle(baseTop, baseHeight);
+        // Spring from wherever the pointer left it onto the snapped slot (with a little overshoot).
+        settle(axis.toY(p.start) + 1, Math.max(18, axis.toY(p.end) - axis.toY(p.start) - 2));
+        void resizeEvent(event, (p.start - from) * 60_000, (p.end - to) * 60_000);
       }}
-      onPointerCancel={() => { resize.current = null; latest.current = null; setPreview(null); }}
+      onPointerCancel={() => { resize.current = null; latest.current = null; setPreview(null); settle(baseTop, baseHeight); }}
     />
   );
 
@@ -95,7 +133,7 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
       data-compact={compact}
       data-resizing={!!preview}
       style={{
-        top, height,
+        top: topMv, height: heightMv,
         left: `calc(${(lane / lanes) * 100}% + 2px)`,
         width: `calc(${100 / lanes}% - ${lanes > 1 ? 4 : 8}px)`,
       }}
