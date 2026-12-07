@@ -1,0 +1,19 @@
+listen = "127.0.0.1:18082"
+socket = "/run/aumn-cal/cald.sock"
+database = "/var/lib/aumn-cal/cal.db"
+timezone = "Asia/Shanghai"
+mcp_origins = ["https://cal.aumnertic.top"]
+
+[google]
+enabled = false
+calendar = "primary"
+oauth_file = "/var/lib/aumn-cal/google_oauth.json"
+webhook_url = "https://cal.aumnertic.top/webhooks/google-cal"
+# OAuth client ID and secret come from AUMN_CAL_GOOGLE_CLIENT_ID and
+# AUMN_CAL_GOOGLE_CLIENT_SECRET. Use a Google Desktop OAuth client.
+
+[google.task_lists]
+inbox = "@default"
+
+# Set AUMN_CAL_HUMAN_TOKEN, AUMN_CAL_AGENT_TOKEN and AUMN_CAL_ICS_TOKEN
+# to distinct random secrets. Clients using a UDS still need their scoped token.

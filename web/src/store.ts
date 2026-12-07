@@ -1,0 +1,80 @@
+import { useSyncExternalStore } from "react";
+import type { Connection, EditorState, Ev, Mode, Todo } from "./types";
+import { today, monthStart } from "./time";
+
+export interface Toast {
+  id: number;
+  message: string;
+  undo?: () => void;
+}
+
+export interface CardState {
+  event: Ev;
+  rect: { top: number; left: number; right: number; bottom: number };
+}
+
+export interface CalState {
+  token: string | null;
+  connection: Connection;
+  /** first successful load done — afterwards we never show a blank loading page */
+  ready: boolean;
+  /** key of the window whose data is in `events` (monthStart of the grid) */
+  loadedKey: string;
+  day: string;
+  mode: Mode;
+  mini: string;
+  /** -1 / 1 when the last navigation paged backwards / forwards (drives slide direction) */
+  direction: number;
+  events: Ev[];
+  upcoming: Ev[];
+  todos: Todo[];
+  eventProposals: Ev[];
+  todoProposals: Todo[];
+  editor: EditorState | null;
+  card: CardState | null;
+  inboxOpen: boolean;
+  toast: Toast | null;
+  notice: string;
+  /** todo currently being dragged from the sidebar onto the calendar */
+  draggingTodo: Todo | null;
+}
+
+let state: CalState = {
+  token: null,
+  connection: "offline",
+  ready: false,
+  loadedKey: "",
+  day: today(),
+  mode: "week",
+  mini: monthStart(today()),
+  direction: 0,
+  events: [],
+  upcoming: [],
+  todos: [],
+  eventProposals: [],
+  todoProposals: [],
+  editor: null,
+  card: null,
+  inboxOpen: false,
+  toast: null,
+  notice: "",
+  draggingTodo: null,
+};
+
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+
+export const getState = () => state;
+
+export function setState(patch: Partial<CalState> | ((current: CalState) => Partial<CalState>)) {
+  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  listeners.forEach((listener) => listener());
+}
+
+/** Select a stable slice of state. Selectors must return existing references, not new objects. */
+export function useCal<T>(selector: (current: CalState) => T): T {
+  return useSyncExternalStore(subscribe, () => selector(state));
+}

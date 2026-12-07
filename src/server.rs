@@ -1,0 +1,550 @@
+use crate::{
+    auth::Actor,
+    config::Config,
+    db::{self, Db},
+    error::{Error, Result},
+    events::{self, Action, Edit, EventQuery, NewEvent},
+    ics, mcp, sync,
+    todos::{self, NewTodo, TodoQuery},
+    views::{self, AgendaQuery, ReminderQuery},
+    web,
+};
+use anyhow::Context;
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    extract::{
+        DefaultBodyLimit, FromRequest, Path, RawQuery, Request, State, rejection::JsonRejection,
+    },
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event as SseEvent, KeepAlive},
+    },
+    routing::{get, post},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::json;
+use std::{
+    convert::Infallible,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, UnixListener},
+    sync::watch,
+};
+
+#[derive(Clone)]
+pub struct App {
+    pub db: Db,
+    pub config: Arc<Config>,
+    pub sync: sync::Handle,
+    stopping: watch::Sender<bool>,
+}
+
+impl App {
+    pub fn new(db: Db, config: Config) -> anyhow::Result<(Self, Option<sync::Worker>)> {
+        config.validate()?;
+        let config = Arc::new(config);
+        let (sync, worker) = sync::Handle::new(db.clone(), config.clone())?;
+        let (stopping, _) = watch::channel(false);
+        Ok((
+            Self {
+                db,
+                config,
+                sync,
+                stopping,
+            },
+            worker,
+        ))
+    }
+}
+
+pub fn router(app: App) -> Router {
+    let protected = Router::new()
+        .route("/v1/agenda", get(agenda))
+        .route("/v1/reminders/due", get(reminders))
+        .route("/v1/events", get(list_events).post(add_event))
+        .route("/v1/events/proposals", post(propose_event))
+        .route("/v1/events/{id}", get(event).patch(edit_event))
+        .route("/v1/events/{id}/{action}", post(event_action))
+        .route("/v1/todos", get(list_todos).post(add_todo))
+        .route("/v1/todos/proposals", post(propose_todo))
+        .route("/v1/todos/{id}", get(todo).patch(edit_todo))
+        .route("/v1/todos/{id}/{action}", post(todo_action))
+        .route("/v1/sync", get(changes).post(sync_now))
+        .route("/v1/sync/stream", get(change_stream))
+        .route(
+            "/v1/import/ics",
+            post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/mcp", post(mcp::request))
+        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
+    Router::new()
+        .merge(protected)
+        .route("/", get(web::page))
+        .route("/cal.css", get(web::css))
+        .route("/cal.js", get(web::javascript))
+        .route("/cal-mark.svg", get(web::mark))
+        .route("/healthz", get(health))
+        .route("/ics/{token}/calendar.ics", get(feed))
+        .route("/webhooks/google-cal", post(webhook))
+        .fallback(|| async { Error::NotFound("endpoint") })
+        .with_state(app)
+}
+
+async fn authenticate(State(app): State<App>, mut req: Request, next: Next) -> Result<Response> {
+    let actor = app.config.tokens.authenticate(req.headers())?;
+    req.extensions_mut().insert(actor);
+    Ok(next.run(req).await)
+}
+
+pub struct Input<T>(pub T);
+
+impl<S, T> FromRequest<S> for Input<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Error;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(value)| Self(value))
+            .map_err(|error: JsonRejection| Error::invalid(error.body_text()))
+    }
+}
+
+fn query<T: DeserializeOwned>(raw: Option<String>) -> Result<T> {
+    serde_urlencoded::from_str(raw.as_deref().unwrap_or("")).map_err(Error::invalid)
+}
+
+async fn agenda(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: AgendaQuery = query(raw)?;
+    Ok(Json(
+        app.db
+            .run(move |db| views::agenda(db, query, &app.config.timezone))
+            .await?,
+    ))
+}
+
+async fn reminders(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: ReminderQuery = query(raw)?;
+    let items = app
+        .db
+        .run(move |db| views::reminders(db, query, &app.config.timezone, db::now_ms()))
+        .await?;
+    Ok(Json(json!({"reminders": items})))
+}
+
+async fn list_events(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: EventQuery = query(raw)?;
+    let data = app
+        .db
+        .run(move |db| match (query.from_ms, query.to_ms) {
+            (Some(from), Some(to)) => Ok(json!({"events": events::range(db, &query, from, to)?})),
+            (None, None) => db.read(|conn| Ok(json!({"events": events::list(conn, &query)?}))),
+            _ => Err(Error::invalid(
+                "from_ms and to_ms must be supplied together",
+            )),
+        })
+        .await?;
+    Ok(Json(data))
+}
+
+async fn event(State(app): State<App>, Path(id): Path<String>) -> Result<impl IntoResponse> {
+    Ok(Json(
+        app.db
+            .run(move |db| db.read(|conn| events::Event::get(conn, &id)))
+            .await?,
+    ))
+}
+
+fn idempotency(headers: &HeaderMap) -> Result<Option<String>> {
+    headers
+        .get("idempotency-key")
+        .map(|header| header.to_str().map(str::to_owned).map_err(Error::invalid))
+        .transpose()
+}
+
+async fn add_event(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(input): Input<NewEvent>,
+) -> Result<impl IntoResponse> {
+    create_event(app, actor, headers, input, false).await
+}
+
+async fn propose_event(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(input): Input<NewEvent>,
+) -> Result<impl IntoResponse> {
+    create_event(app, actor, headers, input, true).await
+}
+
+async fn create_event(
+    app: App,
+    actor: Actor,
+    headers: HeaderMap,
+    mut input: NewEvent,
+    proposal: bool,
+) -> Result<impl IntoResponse> {
+    input.external_id = input.external_id.or(idempotency(&headers)?);
+    let event = app
+        .db
+        .run(move |db| events::create(db, input, actor, proposal, &app.config.timezone))
+        .await?;
+    app.sync.changed();
+    Ok((StatusCode::CREATED, Json(event)))
+}
+
+async fn edit_event(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Input(input): Input<Edit>,
+) -> Result<impl IntoResponse> {
+    let key = idempotency(&headers)?;
+    let event = app
+        .db
+        .run(move |db| events::edit(db, &id, input, actor, &app.config.timezone, key.as_deref()))
+        .await?;
+    app.sync.changed();
+    Ok(Json(event))
+}
+
+async fn event_action(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path((id, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    Input(input): Input<Action>,
+) -> Result<impl IntoResponse> {
+    let key = idempotency(&headers)?;
+    let event = app
+        .db
+        .run(move |db| {
+            events::action(
+                db,
+                &id,
+                &action,
+                input,
+                actor,
+                &app.config.timezone,
+                key.as_deref(),
+            )
+        })
+        .await?;
+    app.sync.changed();
+    Ok(Json(event))
+}
+
+async fn list_todos(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: TodoQuery = query(raw)?;
+    let todos = app
+        .db
+        .run(move |db| db.read(|conn| todos::list(conn, &query)))
+        .await?;
+    Ok(Json(json!({"todos": todos})))
+}
+
+async fn todo(State(app): State<App>, Path(id): Path<String>) -> Result<impl IntoResponse> {
+    Ok(Json(
+        app.db
+            .run(move |db| db.read(|conn| todos::Todo::get(conn, &id)))
+            .await?,
+    ))
+}
+
+async fn add_todo(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(input): Input<NewTodo>,
+) -> Result<impl IntoResponse> {
+    create_todo(app, actor, headers, input, false).await
+}
+
+async fn propose_todo(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(input): Input<NewTodo>,
+) -> Result<impl IntoResponse> {
+    create_todo(app, actor, headers, input, true).await
+}
+
+async fn create_todo(
+    app: App,
+    actor: Actor,
+    headers: HeaderMap,
+    mut input: NewTodo,
+    proposal: bool,
+) -> Result<impl IntoResponse> {
+    input.external_id = input.external_id.or(idempotency(&headers)?);
+    let todo = app
+        .db
+        .run(move |db| todos::create(db, input, actor, proposal))
+        .await?;
+    app.sync.changed();
+    Ok((StatusCode::CREATED, Json(todo)))
+}
+
+async fn edit_todo(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Input(input): Input<Edit>,
+) -> Result<impl IntoResponse> {
+    let todo = app.db.run(move |db| todos::edit(db, &id, input)).await?;
+    app.sync.changed();
+    Ok(Json(todo))
+}
+
+async fn todo_action(
+    State(app): State<App>,
+    Path((id, action)): Path<(String, String)>,
+    Input(input): Input<Action>,
+) -> Result<impl IntoResponse> {
+    let todo = app
+        .db
+        .run(move |db| todos::action(db, &id, &action, input))
+        .await?;
+    app.sync.changed();
+    Ok(Json(todo))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangesQuery {
+    updated_since_ms: i64,
+}
+
+async fn changes(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: ChangesQuery = query(raw)?;
+    Ok(Json(
+        app.db
+            .run(move |db| views::changes(db, query.updated_since_ms))
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamQuery {
+    updated_since_ms: Option<i64>,
+}
+
+async fn change_stream(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    let query: StreamQuery = query(raw)?;
+    let last_id = headers
+        .get("last-event-id")
+        .map(|header| {
+            header
+                .to_str()
+                .map_err(Error::invalid)?
+                .parse::<i64>()
+                .map_err(Error::invalid)
+        })
+        .transpose()?;
+    let cursor = last_id.or(query.updated_since_ms);
+    if cursor.is_some_and(|value| value < 0) {
+        return Err(Error::invalid("event cursor must be nonnegative"));
+    }
+    let stream = futures_util::stream::unfold(
+        (app.db.subscribe(), app.stopping.subscribe(), cursor),
+        |(mut changes, mut stopping, last)| async move {
+            loop {
+                if *stopping.borrow() {
+                    return None;
+                }
+                let cursor = *changes.borrow_and_update();
+                if Some(cursor) != last {
+                    let event = SseEvent::default()
+                        .event("change")
+                        .id(cursor.to_string())
+                        .data(json!({"cursor_ms": cursor}).to_string());
+                    return Some((
+                        Ok::<_, Infallible>(event),
+                        (changes, stopping, Some(cursor)),
+                    ));
+                }
+                tokio::select! {
+                    result = changes.changed() => result.ok()?,
+                    result = stopping.changed() => result.ok()?,
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn sync_now(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    app.sync.now(&app.db).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"queued":true}))))
+}
+
+async fn health(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
+    let health = app.sync.health(&app.db).await?;
+    let google_state = health.state();
+    let google = if app.config.tokens.authenticate(&headers).is_ok() {
+        let mut value =
+            serde_json::to_value(health).map_err(|error| Error::Internal(error.into()))?;
+        value["status"] = json!(google_state);
+        value
+    } else {
+        json!({"status":google_state, "enabled":health.enabled})
+    };
+    Ok(Json(json!({"status":"ok","google":google})))
+}
+
+async fn webhook(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode> {
+    app.sync.webhook(&app.db, &headers).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportQuery {
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportJson {
+    source: Option<String>,
+    ics: String,
+}
+
+async fn import_ics(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let query: ImportQuery = query(raw)?;
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|mime| mime.to_str().ok())
+        .is_some_and(|mime| mime.split(';').next() == Some("application/json"));
+    let input = if is_json {
+        serde_json::from_slice::<ImportJson>(&bytes).map_err(Error::invalid)?
+    } else {
+        ImportJson {
+            source: None,
+            ics: String::from_utf8(bytes.to_vec()).map_err(Error::invalid)?,
+        }
+    };
+    let source = query
+        .source
+        .or(input.source)
+        .unwrap_or_else(|| "school_ics".into());
+    let result = app
+        .db
+        .run(move |db| ics::import(db, &input.ics, &source, &app.config.timezone))
+        .await?;
+    app.sync.changed();
+    Ok(Json(result))
+}
+
+async fn feed(State(app): State<App>, Path(token): Path<String>) -> Result<impl IntoResponse> {
+    app.config.tokens.feed(&token)?;
+    let calendar = app.db.run(ics::export).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        calendar,
+    ))
+}
+
+struct SocketGuard(PathBuf);
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub async fn serve(config: Config) -> anyhow::Result<()> {
+    for path in [&config.database, &config.socket] {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+    }
+    let mut lock_path = config.database.as_os_str().to_owned();
+    lock_path.push(".daemon.lock");
+    let lock = db::lock_file(&PathBuf::from(lock_path))?;
+    lock.try_lock()
+        .context("another aumn-cal daemon uses this database")?;
+    let tcp = TcpListener::bind(config.listen)
+        .await
+        .context("bind HTTP listener")?;
+    let socket = config.socket.clone();
+    match std::fs::symlink_metadata(&socket) {
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            match std::os::unix::net::UnixStream::connect(&socket) {
+                Ok(_) => anyhow::bail!("Unix socket is already serving {}", socket.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(&socket)?
+                }
+                Err(error) => return Err(error).context("probe existing Unix socket"),
+            }
+        }
+        Ok(_) => anyhow::bail!("Unix socket path is occupied by a different file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect Unix socket"),
+    }
+    let uds = UnixListener::bind(&socket).context("bind Unix listener")?;
+    let _socket = SocketGuard(socket.clone());
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))?;
+
+    let db = Db::open(&config.database)?;
+    let (app, worker) = App::new(db, config)?;
+    let stop = app.stopping.clone();
+    let mut service1 = stop.subscribe();
+    let mut service2 = stop.subscribe();
+    let router = router(app);
+    let worker = worker.map(sync::Worker::spawn);
+    tracing::info!(listen=%tcp.local_addr()?, socket=%socket.display(), "aumn-cal listening");
+    let signal = tokio::spawn(async move {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        stop.send_replace(true);
+        Ok::<_, std::io::Error>(())
+    });
+    let result = tokio::try_join!(
+        axum::serve(tcp, router.clone()).with_graceful_shutdown(async move {
+            let _ = service1.wait_for(|stop| *stop).await;
+        }),
+        axum::serve(uds, router).with_graceful_shutdown(async move {
+            let _ = service2.wait_for(|stop| *stop).await;
+        }),
+    );
+    signal.abort();
+    if let Some(worker) = worker {
+        worker.abort();
+    }
+    result?;
+    Ok(())
+}

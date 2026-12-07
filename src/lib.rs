@@ -1,0 +1,14 @@
+pub mod auth;
+pub mod cli;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod events;
+pub mod ics;
+pub mod mcp;
+pub mod server;
+pub mod sync;
+pub mod time;
+pub mod todos;
+pub mod views;
+mod web;

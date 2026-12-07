@@ -1,0 +1,25 @@
+[Unit]
+Description=Aumn local calendar and todos
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=aumn-cal
+Group=aumn-cal
+EnvironmentFile=/etc/aumn-cal/secrets.env
+ExecStart=/usr/local/bin/aumn-cal serve --config /etc/aumn-cal/cal.toml
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=aumn-cal
+RuntimeDirectoryMode=0750
+StateDirectory=aumn-cal
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

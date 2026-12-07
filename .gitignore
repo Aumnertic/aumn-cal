@@ -1,0 +1,11 @@
+/target/
+/data/
+/config/cal.toml
+/.env
+secrets.env
+google_oauth.json*
+*.db
+*.db-shm
+*.db-wal
+web/node_modules/
+/web/dist/

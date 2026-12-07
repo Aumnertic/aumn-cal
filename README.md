@@ -1,0 +1,60 @@
+# aumn-cal
+
+以 SQLite 为本地事实源的日历与个人待办服务。所有 REST、UDS、CLI 和 MCP 写入先完成本地事务，Google 同步随后在后台执行。
+
+## 本机启动
+
+前端在 `web/`（React + Vite + TypeScript + Motion），构建产物 `web/dist/` 会被编进二进制，所以编译 Rust 之前先构建一次前端：
+
+```bash
+(cd web && npm ci && npm run build)
+cargo build --locked --release
+workdir=$(mktemp -d)
+cat > "$workdir/cal.toml" <<EOF_CONFIG
+listen = "127.0.0.1:18082"
+socket = "$workdir/cald.sock"
+database = "$workdir/cal.db"
+timezone = "Asia/Shanghai"
+EOF_CONFIG
+export AUMN_CAL_CONFIG="$workdir/cal.toml"
+export AUMN_CAL_HUMAN_TOKEN="$(openssl rand -hex 32)"
+target/release/aumn-cal serve
+```
+
+浏览器打开 `http://127.0.0.1:18082/`，用 `AUMN_CAL_HUMAN_TOKEN` 连接。网页面向桌面：左侧是「现在 / 下一个」、待办收件箱和小月历，右侧是日 / 周 / 月日历；日程、带日期的待办和 Agent 提案都显示在同一张日历上，提案可在原位确认或忽略。在空白处拖动新建日程，把待办拖到日历上即排期。快捷键：`T` 今天、`←/→` 翻页、`D/W/M` 切换视图、`N` 新建日程、`C` 新建待办。页面和字标随二进制提供。浏览器只在当前页面内存中保留访问令牌。前端开发时运行 `cd web && npm run dev`，Vite 会把 `/v1` 代理到 `127.0.0.1:18082`。
+
+在使用同一组配置和凭据的终端中运行这些命令。默认使用 UDS，`--url` 可指向 HTTPS 或回环 HTTP。独立调用方可用 `AUMN_CAL_TOKEN` 提供自己的 Bearer 凭据。
+
+```bash
+aumn-cal agenda --today --json
+aumn-cal add-event --title "会议" --start "2026-12-08 20:00" --end "2026-12-08 21:00" --remind-mins 15 --json
+aumn-cal add-todo --title "实验报告" --due "2026-12-11" --json
+aumn-cal propose --kind todo --title "核对课表" --source-ref "aumn-hub:1024" --json
+aumn-cal confirm <id> --version 1 --json
+aumn-cal complete <todo-id> --version 2 --json
+aumn-cal reminders --within-mins 20 --json
+aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
+```
+
+## 数据契约
+
+- 时间窗左闭右开。时刻用 UTC epoch ms，全天用 `start_date/end_date`，结束日期不包含在事件中。`agenda` 默认返回当天确认的日程、未完成待办和当天到期的已完成待办。
+- 提案走 `/v1/events/proposals` 和 `/v1/todos/proposals`。写入时可带 `external_id` 或 `Idempotency-Key`，按来源和资源类型去重。
+- PATCH 及状态切换需要当前 `version`。确认可附带 `patch`，所见字段与状态在同一事务生效。`/restore` 恢复当前版本产生前的日程快照，自己生成一个新版本。过期写入返回 HTTP 409 和当前版本。
+- 日程 PATCH 和状态切换可带 `Idempotency-Key`。同一身份用同一个键重试同一请求时，服务返回第一次成功提交的响应。复用该键提交不同请求时返回 HTTP 409。
+- `GET /v1/sync?updated_since_ms=0` 返回两类资源的记录及 `cursor_ms`。后续使用响应中的游标。取消和忽略的记录保留状态，客户端可据此更新自己的副本。
+- `recurrence_overrides` 按重复日程 ID 返回例外列表。收到某个 ID 时应替换该系列的完整列表，空数组表示清空。`original_at_ms` 指定应从重复规则中排除的原时刻，`event_id` 指向独立实例，值为 `null` 时该时刻没有实例。独立实例只在其本身与所属系列均已确认时展示。
+- `GET /v1/sync/stream` 以 Bearer 鉴权提供 SSE。帧名为 `change`，`id` 和 JSON 的 `cursor_ms` 都是已提交的 SQLite 游标。后台同步和 REST 写入共用通知，密集提交可能合并为最新游标。重连可带 `Last-Event-ID` 或 `updated_since_ms`。浏览器据此重新读取当前视图，维护离线副本的调用方可以读取 `/v1/sync`。
+- `POST /v1/import/ics?source=infra_renewal` 可直接发送 `text/calendar`。采用 UID 去重，支持全天、IANA 时区、基础重复规则和提前提醒。重复实例例外在导出流中用 EXDATE 和独立事件表示。订阅用 `/ics/<feed-token>/calendar.ics`，应将整个链接视为凭据。
+- `POST /mcp` 接受带 Bearer 的 Streamable HTTP JSON-RPC。用 `tools/list` 获取工具契约，带 `Origin` 的请求须匹配配置中的 `mcp_origins`。
+- `/healthz` 公共响应提供服务与 Google 状态，Bearer 请求可读取队列和同步通道状态。`aumn-cal sync now` 需要 human 凭据。
+
+## Google 镜像
+
+配置 Calendar ID 和 Tasks 列表映射，在 Google Cloud 项目启用 Calendar API v3 与 Tasks API v1，使用 Desktop OAuth 客户端和已发布的同意屏幕。设置 `AUMN_CAL_GOOGLE_CLIENT_ID` 和 `AUMN_CAL_GOOGLE_CLIENT_SECRET` 后运行 `aumn-cal auth login`，在浏览器完成一次授权。随后启用 `google.enabled`。同步错误可通过 `aumn-cal sync status` 检查。
+
+日程和精确截止待办走 Calendar，日期或无截止日期的待办走 Tasks。精确待办的勾选在本地处理，Google Calendar 镜像随之调整提醒。Task 创建时短暂携带一个备注首行标记，用于在创建成功但 HTTP 响应丢失时找到同一条记录。Calendar 使用确定的远端创建 ID。
+
+待办跨列表或跨服务迁移时，目标副本确认写入后才清理源副本。清理期间两边可能同时显示该待办，目标端的后续编辑可以拉回本地。Google Calendar 保留原有提醒配置，日程的提醒规则有变化时才同步修改。
+
+东京部署、备份和 Agent 配置见 [deploy/README.md](deploy/README.md)。

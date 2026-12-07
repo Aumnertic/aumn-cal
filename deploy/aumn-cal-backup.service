@@ -1,0 +1,17 @@
+[Unit]
+Description=Snapshot the aumn-cal SQLite database
+After=aumn-cal.service
+
+[Service]
+Type=oneshot
+User=aumn-cal
+Group=aumn-cal
+StateDirectory=aumn-cal
+StateDirectoryMode=0700
+EnvironmentFile=/etc/aumn-cal/secrets.env
+ExecStart=/usr/local/libexec/aumn-cal/backup
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
