@@ -11,6 +11,10 @@
 3. 安装 `aumn-cal.service`、`aumn-cal-backup.service` 和 `aumn-cal-backup.timer` 到 `/etc/systemd/system/`。`backup.sh` 和 `reminders.sh` 分别装到 `/usr/local/libexec/aumn-cal/backup` 和 `/usr/local/libexec/aumn-cal/reminders`，模式为 `0755`。安装 `zstd`。执行 `systemctl daemon-reload` 和 `systemctl enable --now aumn-cal.service aumn-cal-backup.timer`。
 4. 将本目录 Caddy 站点块加入东京机现有配置。用 `caddy validate --config /etc/caddy/Caddyfile` 验证后重载 Caddy。Cloudflare 对 `cal.aumnertic.top` 配置 DNS-only A 记录 `35.213.32.212`。确认 Caddy 证书签发和 HTTPS `/healthz`。
 
+### 日常更新
+
+提交改动后在仓库根目录运行 `deploy/release.sh`（默认 SSH 主机 `gcp`）。脚本构建前端与 musl 二进制、打包、上传，并以 root 运行 `install-tokyo.sh`。安装脚本会重启服务，并确认运行中的进程就是新版本。
+
 ## Google OAuth 首次授权
 
 在 Google Cloud 启用 `calendar-json.googleapis.com` 与 `tasks.googleapis.com`，发布 OAuth 同意屏幕并创建 Desktop 客户端。将客户端凭据写入受限的 `secrets.env`。用临时 systemd 服务以 `aumn-cal` 用户运行授权命令。
