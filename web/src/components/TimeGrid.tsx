@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { getState, setState, useCal } from "../store";
-import { displayEvents, openEventEditor, openTodoEditor, scheduleTodo, selectDay, setMode, toggleTodo } from "../actions";
-import { clock, dayOfMonth, durationLabel, getZone, instant, localParts, occurs, today, weekdayLabel } from "../time";
+import { displayEvents, openEventEditor, openTodoEditor, resizeEvent, scheduleTodo, selectDay, setMode, toggleTodo } from "../actions";
+import { addDays, clock, dayOfMonth, durationLabel, getZone, instant, localParts, occurs, today, weekdayLabel } from "../time";
 import { isSpanning, packColumns, packSpans, type TimedItem } from "../layout";
 import { useNow } from "../useNow";
 import type { Ev, Todo } from "../types";
@@ -22,10 +22,68 @@ export function openCard(event: Ev, target: Element) {
 
 /* ── Event block in the time grid ────────────────────────── */
 
-function EventBlock({ event, day, top, height, lane, lanes }: { event: Ev; day: string; top: number; height: number; lane: number; lanes: number }) {
+type Edge = "start" | "end";
+
+function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes }: { event: Ev; day: string; top: number; height: number; lane: number; lanes: number }) {
   const selected = useCal((s) => s.card?.event.key === event.key);
+  const axis = useAxis();
   const startsHere = event.start.date === day;
+  const endsHere = event.end.date === day || (event.end.minute === 0 && event.end.date === addDays(day, 1));
+  // Wall-clock minutes of this event within `day` (cross-day parts clamp to the day edges).
+  const from = startsHere ? event.start.minute : 0;
+  const to = event.end.date === day ? event.end.minute : 1440;
+  const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && !!getState().token;
+  const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
+  const resize = useRef<{ edge: Edge; col: HTMLElement; moved: boolean } | null>(null);
+  const latest = useRef<{ start: number; end: number } | null>(null);
+  const suppressClick = useRef(false);
+
+  const top = preview ? axis.toY(preview.start) + 1 : baseTop;
+  const height = preview ? Math.max(18, axis.toY(preview.end) - axis.toY(preview.start) - 2) : baseHeight;
   const compact = height < 38;
+  const shownStart = preview ? clock(preview.start) : startsHere ? event.start.time : "00:00";
+  const shownEnd = preview ? (preview.end >= 1440 ? "24:00" : clock(preview.end)) : event.end.date === day ? event.end.time : "24:00";
+
+  const handle = (edge: Edge) => resizable && (edge === "start" ? startsHere : endsHere) && (
+    <span
+      className="ev-resize"
+      data-edge={edge}
+      aria-hidden="true"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        resize.current = { edge, col: e.currentTarget.closest(".tg-col") as HTMLElement, moved: false };
+      }}
+      onPointerMove={(e) => {
+        const r = resize.current;
+        if (!r) return;
+        const raw = axis.fromY(e.clientY - r.col.getBoundingClientRect().top);
+        const minute = Math.max(0, Math.min(1440, Math.round(raw / SNAP) * SNAP));
+        const next = r.edge === "end"
+          ? { start: from, end: Math.max(from + SNAP, minute) }
+          : { start: Math.min(to - SNAP, minute), end: to };
+        if (!r.moved && next.start === from && next.end === to) return;
+        r.moved = true;
+        latest.current = next;
+        setPreview(next);
+      }}
+      onPointerUp={(e) => {
+        const r = resize.current;
+        resize.current = null;
+        if (!r?.moved) return;
+        e.stopPropagation();
+        suppressClick.current = true;
+        const p = latest.current;
+        latest.current = null;
+        setPreview(null);
+        if (p) void resizeEvent(event, (p.start - from) * 60_000, (p.end - to) * 60_000);
+      }}
+      onPointerCancel={() => { resize.current = null; latest.current = null; setPreview(null); }}
+    />
+  );
+
   return (
     <motion.button
       type="button"
@@ -35,6 +93,7 @@ function EventBlock({ event, day, top, height, lane, lanes }: { event: Ev; day: 
       data-tentative={event.tentative}
       data-selected={selected}
       data-compact={compact}
+      data-resizing={!!preview}
       style={{
         top, height,
         left: `calc(${(lane / lanes) * 100}% + 2px)`,
@@ -44,12 +103,17 @@ function EventBlock({ event, day, top, height, lane, lanes }: { event: Ev; day: 
       animate={{ opacity: 1, scale: event.tentative ? 1 : [1, 1.02, 1] }}
       transition={{ duration: 0.22 }}
       onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => openCard(event, e.currentTarget)}
+      onClick={(e) => {
+        if (suppressClick.current) { suppressClick.current = false; return; }
+        openCard(event, e.currentTarget);
+      }}
       aria-label={`${event.title}，${event.start.time}–${event.end.time}${event.tentative ? "，待确认" : ""}`}
     >
+      {handle("start")}
       <span className="ev-title">{event.tentative && <span className="ev-badge">待确认</span>}{event.title}</span>
-      {!compact && <span className="ev-time">{startsHere ? event.start.time : "00:00"} – {event.end.date === day ? event.end.time : "24:00"}</span>}
+      {(!compact || preview) && <span className="ev-time">{shownStart} – {shownEnd}{preview && ` · ${durationLabel(preview.end - preview.start)}`}</span>}
       {!compact && height > 64 && event.location && <span className="ev-loc">{event.location}</span>}
+      {handle("end")}
     </motion.button>
   );
 }

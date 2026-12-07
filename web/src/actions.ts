@@ -217,6 +217,30 @@ export async function cancelEvent(event: CalEvent) {
   }
 }
 
+/** Dragging an edge of a block in the time grid: shift start/end by the given deltas (ms).
+ *  Applied optimistically to every visible occurrence; recurring events shift the whole
+ *  series by patching the master with the same deltas. */
+export async function resizeEvent(event: Ev, dStart: number, dEnd: number) {
+  const { token } = getState();
+  if (!token || (!dStart && !dEnd)) return;
+  const shift = (list: Ev[]) => list.map((e) => (e.id === event.id
+    ? toEv({ ...e, start_at_ms: e.start_at_ms + dStart, end_at_ms: e.end_at_ms + dEnd })
+    : e));
+  setState((s) => ({ card: null, events: shift(s.events), upcoming: shift(s.upcoming) }));
+  try {
+    const base = event.rrule ? await api<CalEvent>(resource("event", event.id), { token }) : event;
+    await api(resource("event", event.id), {
+      method: "PATCH", token, key: requestKey(),
+      body: { version: base.version, start_at_ms: base.start_at_ms + dStart, end_at_ms: base.end_at_ms + dEnd, start_date: null, end_date: null },
+    });
+    toast(event.rrule ? "整个重复系列的时间已调整" : "时间已调整");
+  } catch (error) {
+    report(error);
+  } finally {
+    queueRefresh(0);
+  }
+}
+
 /* ── Todos ───────────────────────────────────────────────── */
 
 export async function toggleTodo(todo: Todo) {

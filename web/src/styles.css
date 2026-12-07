@@ -523,6 +523,15 @@ svg { flex: none; }
 .ev-block[data-compact="true"] { flex-direction: row; align-items: center; padding-block: 0; }
 .ev-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
 .ev-block[data-compact="true"] .ev-title { display: block; white-space: nowrap; text-overflow: ellipsis; }
+/* Drag the top/bottom edge of a block to change its time */
+.ev-resize { position: absolute; left: 0; right: 0; z-index: 2; height: 7px; cursor: ns-resize; touch-action: none; }
+.ev-resize[data-edge="start"] { top: 0; }
+.ev-resize[data-edge="end"] { bottom: 0; }
+.ev-resize::after { content: ""; position: absolute; left: 50%; width: 22px; height: 3px; margin-left: -11px; border-radius: 2px; background: var(--c); opacity: 0; transition: opacity .15s; }
+.ev-resize[data-edge="start"]::after { top: 2px; }
+.ev-resize[data-edge="end"]::after { bottom: 2px; }
+.ev-block:hover .ev-resize::after, .ev-block[data-resizing="true"] .ev-resize::after { opacity: .55; }
+.ev-block[data-resizing="true"] { z-index: 5; cursor: ns-resize; box-shadow: inset 3px 0 0 var(--c), 0 0 0 2px var(--c), 0 8px 20px #3a2f1f2e; }
 .ev-time, .ev-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: .8; font-variant-numeric: tabular-nums; }
 
 /* Proposals: same place, visibly "not settled yet" */
