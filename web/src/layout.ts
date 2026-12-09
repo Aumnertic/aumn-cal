@@ -52,9 +52,8 @@ export interface Span {
   after: boolean;
 }
 
-/** Each event becomes one bar spanning the columns it covers in `week`, stacked into
- *  the first lane free from its start column. Longer bars go first so they stay on top. */
-export function packSpans(events: Ev[], week: string[]): Span[] {
+/** Clip events to the week. Longer bars starting on the same day go first. */
+function weekSpans(events: Ev[], week: string[]): Span[] {
   const spans: Span[] = [];
   for (const event of events) {
     let first = -1;
@@ -75,6 +74,12 @@ export function packSpans(events: Ev[], week: string[]): Span[] {
   spans.sort((a, b) =>
     a.first - b.first || (b.last - b.first) - (a.last - a.first) ||
     Number(b.event.all_day) - Number(a.event.all_day) || a.event.start_at_ms - b.event.start_at_ms);
+  return spans;
+}
+
+/** Stack each bar into the first lane free from its start column. */
+export function packSpans(events: Ev[], week: string[]): Span[] {
+  const spans = weekSpans(events, week);
   const lanes: number[] = [];
   for (const span of spans) {
     let lane = lanes.findIndex((last) => last < span.first);
@@ -83,6 +88,48 @@ export function packSpans(events: Ev[], week: string[]): Span[] {
     lanes[lane] = span.last;
   }
   return spans;
+}
+
+export function packMonthWeek(events: Ev[], week: string[], due: ReadonlyMap<string, Todo[]>, rows: number) {
+  const spans = weekSpans(events, week);
+  const days = week.map((day, col) => {
+    const events = spans.filter((span) => span.first <= col && col <= span.last);
+    const todos = due.get(day) ?? [];
+    // A day with more items than rows always needs room for its overflow button.
+    const limit = events.length + todos.length > rows ? rows - 1 : rows;
+    const free = Array.from({ length: limit }, (_, row) => row);
+    return { events, todos, free };
+  });
+  const bars: Span[] = [];
+  const chips: { todo: Todo; col: number; row: number }[] = [];
+  const shown = new Set<Span>();
+
+  // Place each multi-day bar as a unit before filling the remaining slots in each day.
+  for (const span of spans) {
+    if (span.first === span.last) continue;
+    const covered = days.slice(span.first, span.last + 1);
+    const lane = covered[0].free.find((row) => covered.every(({ free }) => free.includes(row)));
+    if (lane === undefined) continue;
+    bars.push({ ...span, lane });
+    shown.add(span);
+    for (const { free } of covered) free.splice(free.indexOf(lane), 1);
+  }
+
+  const overflow = days.map(({ events, todos, free }, col) => {
+    for (const span of events) {
+      if (span.first !== span.last) continue;
+      const lane = free.shift();
+      if (lane === undefined) break;
+      bars.push({ ...span, lane });
+      shown.add(span);
+    }
+    const hiddenEvents = events.filter((span) => !shown.has(span));
+    const hiddenTodos = todos.slice(free.length);
+    todos.slice(0, free.length).forEach((todo, index) => chips.push({ todo, col, row: free[index] }));
+    // A hidden multi-day bar leaves a free row on days that would otherwise fit.
+    return { events: hiddenEvents, todos: hiddenTodos, row: free[todos.length] ?? rows - 1 };
+  });
+  return { bars, chips, overflow };
 }
 
 /** All-day events and anything lasting a day or more live in the bar row, not the time grid. */

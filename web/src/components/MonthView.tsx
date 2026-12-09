@@ -1,55 +1,78 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { getState, useCal } from "../store";
 import { displayEvents, gridDays, openEventEditor, scheduleTodo, selectDay, setMode } from "../actions";
-import { addDays, dayOfMonth, localParts, today, WEEKDAYS } from "../time";
-import { packSpans } from "../layout";
+import { addDays, dayLabel, dayOfMonth, dueDay, today, WEEKDAYS } from "../time";
+import { packMonthWeek } from "../layout";
 import { Bar, TodoChip } from "./TimeGrid";
+import { MonthOverflow } from "./MonthOverflow";
 import type { Todo } from "../types";
 
-const ROW = 24;
-const HEAD = 38;
-
-/** How many item rows fit in one week row, measured from the real height. */
-function useRowsThatFit(ref: React.RefObject<HTMLDivElement | null>) {
-  const [rows, setRows] = useState(3);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setRows(Math.max(1, Math.floor((entry.contentRect.height / 6 - HEAD - 4) / ROW)));
-    });
-    observer.observe(el);
+function useWeekRows(ref: React.RefObject<HTMLDivElement | null>) {
+  const [rows, setRows] = useState<number[]>([]);
+  useLayoutEffect(() => {
+    const grids = Array.from(ref.current!.querySelectorAll(".month-items"));
+    const measure = () => {
+      const next = grids.map((grid) => {
+        const css = getComputedStyle(grid);
+        const row = parseFloat(css.gridAutoRows);
+        const gap = parseFloat(css.rowGap);
+        return Math.max(0, Math.floor((parseFloat(css.height) + gap) / (row + gap)));
+      });
+      setRows((previous) => next.every((count, i) => count === previous[i]) ? previous : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const grid of grids) observer.observe(grid);
     return () => observer.disconnect();
   }, [ref]);
   return rows;
 }
 
 export function MonthView() {
-  const day = useCal((s) => s.day);
+  const month = useCal((s) => s.day.slice(0, 7));
+  return <MonthGrid key={month} month={month} />;
+}
+
+function MonthGrid({ month }: { month: string }) {
   const events = useCal((s) => s.events);
   const proposals = useCal((s) => s.eventProposals);
   const todos = useCal((s) => s.todos);
   const direction = useCal((s) => s.direction);
   const dragging = useCal((s) => s.draggingTodo);
-  const days = useMemo(() => gridDays(day), [day]);
+  const days = useMemo(() => gridDays(`${month}-01`), [month]);
   const weeks = useMemo(() => Array.from({ length: 6 }, (_, i) => days.slice(i * 7, i * 7 + 7)), [days]);
   const all = useMemo(() => displayEvents(events, proposals), [events, proposals]);
   const now = today();
-  const month = day.slice(0, 7);
+  const due = useMemo(() => {
+    const byDay = new Map<string, Todo[]>();
+    for (const todo of todos) {
+      const date = dueDay(todo);
+      if (!date) continue;
+      const list = byDay.get(date);
+      if (list) list.push(todo);
+      else byDay.set(date, [todo]);
+    }
+    return byDay;
+  }, [todos]);
 
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean } | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const fit = useRowsThatFit(bodyRef);
+  const rows = useWeekRows(bodyRef);
+  const layouts = useMemo(() => weeks.map((week, w) => rows[w] > 0
+    ? packMonthWeek(all, week, due, rows[w])
+    : null), [all, due, rows, weeks]);
 
   const indexAt = (x: number, y: number) => {
-    const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-index]");
-    return cell ? Number(cell.dataset.index) : null;
+    // The item grid sits over the cells. Resolve the column from the pointer if
+    // it lands on an item, including within a multi-day bar.
+    const hits = document.elementsFromPoint(x, y);
+    if (!hits[0]?.closest(".month-week") || hits[0].closest(".month-overflow")) return null;
+    const cell = hits.find((el) => el.matches(".month-cell"));
+    return cell ? Number(cell.getAttribute("data-index")) : null;
   };
-
-  const todoDay = (t: Todo) => t.due_date ?? (t.due_at_ms !== null ? localParts(t.due_at_ms).date : null);
 
   return (
     <div className="month">
@@ -57,7 +80,6 @@ export function MonthView() {
         {WEEKDAYS.map((w) => <span key={w}>周{w}</span>)}
       </div>
       <motion.div
-        key={month}
         ref={bodyRef}
         className="month-body"
         initial={{ opacity: 0, y: direction * 18 }}
@@ -84,6 +106,7 @@ export function MonthView() {
           if (d?.moved && range) void openEventEditor(null, { date: days[range[0]], endDate: addDays(days[range[1]], 1), allDay: true });
           setRange(null);
         }}
+        onPointerCancel={() => { drag.current = null; setRange(null); }}
         onDragOver={(e) => {
           if (!dragging) return;
           e.preventDefault();
@@ -99,30 +122,7 @@ export function MonthView() {
         }}
       >
         {weeks.map((week, w) => {
-          const spans = packSpans(all, week);
-          const total = week.map((d, c) =>
-            spans.filter((s) => s.first <= c && c <= s.last).length + todos.filter((t) => todoDay(t) === d).length);
-          // Reserve the last row for "还有 N 项" only when something overflows.
-          const MAX_ROWS = total.some((n) => n > fit) ? Math.max(1, fit - 1) : fit;
-          const used = week.map(() => 0);
-          const hidden = week.map(() => 0);
-          const visible = spans.filter((span) => {
-            const ok = span.lane < MAX_ROWS;
-            for (let c = span.first; c <= span.last; c++) {
-              if (ok) used[c] = Math.max(used[c], span.lane + 1);
-              else hidden[c]++;
-            }
-            return ok;
-          });
-          const chips: { todo: Todo; col: number; row: number }[] = [];
-          week.forEach((d, col) => {
-            const list = todos.filter((t) => todoDay(t) === d);
-            list.forEach((todo, i) => {
-              const row = used[col] + i;
-              if (row < MAX_ROWS) chips.push({ todo, col, row });
-              else hidden[col]++;
-            });
-          });
+          const layout = layouts[w];
           return (
             <div key={week[0]} className="month-week">
               {week.map((d, col) => {
@@ -142,31 +142,26 @@ export function MonthView() {
                       type="button"
                       className="month-num"
                       data-today={d === now}
+                      aria-label={dayLabel(d)}
                       onClick={() => { selectDay(d); setMode("day"); }}
                       title="查看这一天"
                     >
-                      {dayOfMonth(d) === 1 ? `${Number(d.slice(5, 7))}月1日` : dayOfMonth(d)}
+                      {dayOfMonth(d) === 1 ? (
+                        <span><span className="month-date-affix">{Number(d.slice(5, 7))}月</span>1<span className="month-date-affix">日</span></span>
+                      ) : dayOfMonth(d)}
                     </button>
                   </div>
                 );
               })}
               <div className="month-items">
-                {visible.map((span) => (
-                  <Bar key={span.event.key} span={span} style={{ gridRow: span.lane + 1 }} />
+                {layout?.bars.map((span) => (
+                  <Bar key={span.event.key} span={span} />
                 ))}
-                {chips.map(({ todo, col, row }) => (
+                {layout?.chips.map(({ todo, col, row }) => (
                   <TodoChip key={todo.id} todo={todo} style={{ gridColumn: col + 1, gridRow: row + 1 }} />
                 ))}
-                {hidden.map((count, col) => count > 0 && (
-                  <button
-                    key={col}
-                    type="button"
-                    className="month-more"
-                    style={{ gridColumn: col + 1, gridRow: MAX_ROWS + 1 }}
-                    onClick={() => { selectDay(week[col]); setMode("day"); }}
-                  >
-                    还有 {count} 项
-                  </button>
+                {layout?.overflow.map(({ events, todos, row }, col) => events.length + todos.length > 0 && (
+                  <MonthOverflow key={week[col]} date={week[col]} events={events} todos={todos} col={col} row={row} />
                 ))}
               </div>
             </div>

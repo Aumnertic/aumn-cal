@@ -610,11 +610,23 @@ svg { flex: none; }
 .now-line::before { content: ""; position: absolute; top: -6px; left: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--card); }
 
 /* ── Month ─────────────────────────────────────────────── */
-.month { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.month-head { display: grid; grid-template-columns: repeat(7, 1fr); flex: none; border-bottom: 1px solid var(--line); }
+.month {
+  --month-items-top: 36px;
+  --month-items-bottom: 4px;
+  --month-row-height: 22px;
+  --month-row-gap: 2px;
+  --month-week-min: calc(var(--month-items-top) + var(--month-row-height) + var(--month-items-bottom) + 1px);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.month-head { position: sticky; z-index: 1; top: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: none; border-bottom: 1px solid var(--line); background: var(--card); }
 .month-head span { padding: 10px 0; color: var(--muted); text-align: center; font-size: 12px; font-weight: 500; }
-.month-body { display: grid; flex: 1; grid-template-rows: repeat(6, minmax(0, 1fr)); min-height: 0; user-select: none; }
-.month-week { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+.month-body { display: grid; flex: 1; grid-template-rows: repeat(6, minmax(var(--month-week-min), 1fr)); min-height: calc(6 * var(--month-week-min)); user-select: none; }
+.month-week { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
 .month-week:last-child { border-bottom: 0; }
 .month-cell { grid-row: 1; padding: 6px; border-left: 1px solid var(--line-2); cursor: cell; transition: background .12s; }
 .month-cell:first-child { border-left: 0; }
@@ -627,17 +639,40 @@ svg { flex: none; }
 .month-num[data-today="true"] { background: var(--accent); color: #fff; }
 .month-items {
   position: absolute;
-  inset: 36px 0 4px;
+  inset: var(--month-items-top) 0 var(--month-items-bottom);
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-auto-rows: 22px;
-  row-gap: 2px;
+  grid-auto-rows: var(--month-row-height);
+  row-gap: var(--month-row-gap);
   align-content: start;
   pointer-events: none;
 }
 .month-items > * { pointer-events: auto; }
-.month-more { justify-self: start; height: 22px; margin: 0 4px; padding: 0 6px; border-radius: 6px; color: var(--muted); font-size: 11.5px; font-weight: 500; }
-.month-more:hover { background: var(--accent-soft); color: var(--accent); }
+.month-more { justify-self: start; min-width: 0; max-width: calc(100% - 8px); height: var(--month-row-height); margin: 0 4px; padding: 0 6px; overflow: hidden; border-radius: 6px; color: var(--ink-2); font-size: 11.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.month-more:hover, .month-more[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.month-more-compact { display: none; }
+
+.month-overflow {
+  position: fixed;
+  inset: auto;
+  width: 300px;
+  max-height: min(320px, var(--month-overflow-space, 100dvh));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+}
+.month-overflow[data-open="false"] { visibility: hidden; }
+.month-overflow-head { position: sticky; z-index: 1; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px 4px 12px; background: var(--card); }
+.month-overflow-head h2 { color: var(--ink-2); font: 600 14px/1.3 var(--serif); }
+.month-overflow-list { display: grid; gap: 2px; padding: 2px 8px 8px; }
+.month-overflow-list .bar, .month-overflow-list .todo-chip { width: 100%; margin: 0; }
 
 /* ── Event card (popover) ──────────────────────────────── */
 .event-card {
@@ -804,4 +839,16 @@ svg { flex: none; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar { display: none; }
   .main { padding-left: 16px; }
+}
+@media (max-width: 550px) {
+  .main:has(.month) .toolbar { flex-wrap: wrap; gap: 6px 10px; }
+  .main:has(.month) .toolbar-title h1, .main:has(.month) .inbox-btn { white-space: nowrap; }
+  .main:has(.month) .toolbar-end { flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 6px; }
+  .main:has(.month) .segmented button { min-width: 34px; padding-inline: 8px; }
+  .month-cell { padding-inline: 3px; }
+  .month-num { min-width: 24px; padding-inline: 4px; font-size: 11.5px; }
+  .month-date-affix { display: none; }
+  .month-more { margin-inline: 2px; max-width: calc(100% - 4px); padding-inline: 4px; }
+  .month-more-label { display: none; }
+  .month-more-compact { display: inline; }
 }
