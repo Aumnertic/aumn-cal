@@ -86,7 +86,7 @@ function MonthGrid({ month }: { month: string }) {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.24, ease: [0.2, 0.8, 0.2, 1] }}
         onPointerDown={(e) => {
-          if (e.button !== 0 || !getState().token || (e.target as Element).closest("button, .todo-chip")) return;
+          if (e.button !== 0 || !getState().authenticated || (e.target as Element).closest("button, .todo-chip")) return;
           const index = indexAt(e.clientX, e.clientY);
           if (index === null) return;
           e.currentTarget.setPointerCapture(e.pointerId);

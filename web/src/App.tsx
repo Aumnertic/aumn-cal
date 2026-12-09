@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useCal, getState, setState } from "./store";
-import { goToday, openEventEditor, openTodoEditor, setMode, step, visibleDays } from "./actions";
+import { bootstrap, goToday, logout, openEventEditor, openTodoEditor, setMode, step, visibleDays } from "./actions";
 import { Toolbar } from "./components/Toolbar";
 import { NowCard } from "./components/NowCard";
 import { TodoPanel } from "./components/TodoPanel";
@@ -9,8 +9,7 @@ import { TimeGrid } from "./components/TimeGrid";
 import { MonthView } from "./components/MonthView";
 import { EventCard } from "./components/EventCard";
 import { Editor } from "./components/Editor";
-import { ConnectGate, Toast } from "./components/Overlays";
-import { disconnect } from "./actions";
+import { AccessGate, Toast } from "./components/Overlays";
 
 const CONNECTION_LABEL = { online: "实时同步", retry: "正在重连", offline: "未连接" } as const;
 
@@ -24,8 +23,8 @@ function Brand() {
         type="button"
         className="conn"
         data-state={connection}
-        title={connection === "online" ? "点击断开连接" : CONNECTION_LABEL[connection]}
-        onClick={() => { if (getState().token && confirm("断开与 Cal 的连接？")) disconnect(); }}
+        title={connection === "online" ? "点击退出登录" : CONNECTION_LABEL[connection]}
+        onClick={() => { if (getState().authenticated && confirm("退出当前 Cal 登录会话？")) void logout(); }}
       >
         <i />{CONNECTION_LABEL[connection]}
       </button>
@@ -37,11 +36,11 @@ function Calendar() {
   const day = useCal((s) => s.day);
   const mode = useCal((s) => s.mode);
   const notice = useCal((s) => s.notice);
-  const token = useCal((s) => s.token);
+  const authenticated = useCal((s) => s.authenticated);
   const days = useMemo(() => visibleDays(day, mode), [day, mode]);
   return (
     <section className="calendar" aria-label="日历">
-      {notice && token && <p className="notice">{notice}</p>}
+      {notice && authenticated && <p className="notice">{notice}</p>}
       {mode === "month" ? <MonthView /> : <TimeGrid days={days} />}
     </section>
   );
@@ -62,8 +61,8 @@ function useShortcuts() {
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      const { token, editor } = getState();
-      if (!token || editor) return;
+      const { authenticated, editor } = getState();
+      if (!authenticated || editor) return;
       if ((e.target as Element).closest?.("input, textarea, select, [contenteditable]")) return;
       const action = keys[e.key.toLowerCase()];
       if (!action) return;
@@ -77,9 +76,13 @@ function useShortcuts() {
 
 export function App() {
   useShortcuts();
-  const token = useCal((s) => s.token);
+  useEffect(() => {
+    void bootstrap();
+  }, []);
+  const authenticated = useCal((s) => s.authenticated);
+  const authChecked = useCal((s) => s.authChecked);
   return (
-    <div className="app" data-locked={!token}>
+    <div className="app" data-locked={authChecked && !authenticated}>
       <aside className="sidebar">
         <Brand />
         <NowCard />
@@ -93,7 +96,7 @@ export function App() {
       <EventCard />
       <Editor />
       <Toast />
-      <ConnectGate />
+      <AccessGate />
     </div>
   );
 }

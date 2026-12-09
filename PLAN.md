@@ -55,3 +55,12 @@ Google API 替身已验证 3 秒内推送、改期和勾选回流、回声抑制
 - [ ] **3.2 对接 `aumn-agent` 原生 `cal` 工具与提醒 Hook**
   - 接通本机 `/run/aumn-cal/cald.sock`，验证 TG 快查快记、0-Token 确认卡片与临期提醒 Hook 闭环，同步更新 `~/infra`。
   - 已在真实本机 UDS 上验证 Agent 原生工具、日程/Todo 卡片和 Bash 提醒 Hook。日程卡片在忽略或撤回已经提交但响应丢失时可以继续更新卡片，过期版本仍会拒绝。模型和 Telegram 走替身，东京与真实 Telegram 验收暂缓。
+
+---
+
+## 后续待办
+
+- [x] **将网页登录迁移到 Cloudflare Access 并持久化会话**
+  - 仅允许授权邮箱登录，用 Access OIDC（保持 `cal.aumnertic.top` 灰云直连东京）保护网页及其调用的 `/v1` API（含实时同步 SSE），回调签发 30 天持久化 `HttpOnly` 会话 Cookie（服务端落库 SHA-256 哈希），移除手动输入 Token 的登录入口和前端 Bearer Token 鉴权。
+  - 同一浏览器刷新页面或关闭后重开时，会话有效即可直接进入。主动退出立即吊销会话并在下次登录强制 `prompt=login`，会话到期后需重新登录。
+  - 切换时验证 CLI、Agent、MCP、Google Calendar Webhook 和 `.ics` 订阅仍可正常访问。

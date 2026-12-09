@@ -9,18 +9,17 @@ export class ApiError extends Error {
 interface Options {
   method?: string;
   body?: unknown;
-  token: string;
   key?: string;
   signal?: AbortSignal;
 }
 
-export async function api<T>(path: string, { method = "GET", body, token, key, signal }: Options): Promise<T> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+export async function api<T>(path: string, { method = "GET", body, key, signal }: Options = {}): Promise<T> {
+  const headers: Record<string, string> = { "X-Cal-Request": "1" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const timeout = AbortSignal.timeout(12_000);
   const response = await fetch(path, {
-    headers, method, cache: "no-store",
+    headers, method, cache: "no-store", credentials: "same-origin",
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -74,7 +73,7 @@ interface ListenHandlers {
 }
 
 /** SSE change feed with watchdog + exponential backoff. Resolves when `session` aborts. */
-export async function listen(token: string, session: AbortSignal, handlers: ListenHandlers) {
+export async function listen(session: AbortSignal, handlers: ListenHandlers) {
   let delay = 500;
   while (!session.aborted) {
     const request = new AbortController();
@@ -86,7 +85,8 @@ export async function listen(token: string, session: AbortSignal, handlers: List
     try {
       watchdog();
       const response = await fetch("/v1/sync/stream", {
-        headers: { Accept: "text/event-stream", Authorization: `Bearer ${token}` },
+        headers: { Accept: "text/event-stream" },
+        credentials: "same-origin",
         signal: AbortSignal.any([session, request.signal]), cache: "no-store",
       });
       if (session.aborted) return;

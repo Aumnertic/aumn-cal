@@ -7,7 +7,7 @@
 本地发布包为 `target/aumn-cal-0.1.0-x86_64-unknown-linux-musl.tar.gz`，同目录有 `.sha256` 校验文件。包内包含静态 ELF、配置示例和本目录的部署文件。
 
 1. 将校验后的包经 Rex 传到东京机，解压到临时目录。也可以经 `rex -S gcp` 从源码构建 Linux release。创建 `aumn-cal` 系统用户及同名主组，安装二进制到 `/opt/aumn-cal/bin/aumn-cal`，链接为 `/usr/local/bin/aumn-cal`。
-2. 将 `config/cal.example.toml` 放到 `/etc/aumn-cal/cal.toml`。`secrets.env.example` 对应同目录的 `secrets.env`，由 root 管理并设为 `0600`。填写三种独立令牌。`StateDirectory` 和 `RuntimeDirectory` 由 systemd 创建。服务的 UDS 模式为 `0660`。
+2. 将 `config/cal.example.toml` 放到 `/etc/aumn-cal/cal.toml`，启用 `[access]` 并填写 Cloudflare Access 团队域、回调地址与授权邮箱。`secrets.env.example` 对应同目录的 `secrets.env`，由 root 管理并设为 `0600`，填写三种独立令牌及 Cloudflare Access SaaS OIDC 的 `AUMN_CAL_ACCESS_CLIENT_ID`、`AUMN_CAL_ACCESS_CLIENT_SECRET`。`StateDirectory` 和 `RuntimeDirectory` 由 systemd 创建。服务的 UDS 模式为 `0660`。
 3. 安装 `aumn-cal.service`、`aumn-cal-backup.service` 和 `aumn-cal-backup.timer` 到 `/etc/systemd/system/`。`backup.sh` 和 `reminders.sh` 分别装到 `/usr/local/libexec/aumn-cal/backup` 和 `/usr/local/libexec/aumn-cal/reminders`，模式为 `0755`。安装 `zstd`。执行 `systemctl daemon-reload` 和 `systemctl enable --now aumn-cal.service aumn-cal-backup.timer`。
 4. 将本目录 Caddy 站点块加入东京机现有配置。用 `caddy validate --config /etc/caddy/Caddyfile` 验证后重载 Caddy。Cloudflare 对 `cal.aumnertic.top` 配置 DNS-only A 记录 `35.213.32.212`。确认 Caddy 证书签发和 HTTPS `/healthz`。
 

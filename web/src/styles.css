@@ -61,6 +61,7 @@ svg { flex: none; }
   border-radius: 9px;
   font-weight: 600;
   font-size: 13px;
+  text-decoration: none;
   white-space: nowrap;
   transition: background .15s, color .15s, box-shadow .15s, transform .1s;
 }

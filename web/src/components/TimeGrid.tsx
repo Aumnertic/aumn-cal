@@ -38,7 +38,7 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
   // Wall-clock minutes of this event within `day` (cross-day parts clamp to the day edges).
   const from = startsHere ? event.start.minute : 0;
   const to = event.end.date === day ? event.end.minute : 1440;
-  const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && !!getState().token;
+  const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && getState().authenticated;
   const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
   const resize = useRef<{ edge: Edge; col: HTMLElement; grab: number; startY: number; moved: boolean } | null>(null);
   const latest = useRef<{ start: number; end: number } | null>(null);
@@ -224,7 +224,7 @@ function DayColumn({ day, events, todos, selection, onSelect, onExpand }: {
       data-today={isToday}
       data-weekend={new Date(`${day}T00:00:00Z`).getUTCDay() % 6 === 0}
       onPointerDown={(e) => {
-        if (e.button !== 0 || !getState().token) return;
+        if (e.button !== 0 || !getState().authenticated) return;
         // Pressing inside a squeezed band opens it up instead of starting a drag there.
         const y = e.clientY - ref.current!.getBoundingClientRect().top;
         const band = axis.segments.find((s) => s.collapsed && y >= s.top && y < s.top + s.height);
@@ -353,7 +353,7 @@ function AllDayRow({ days, spans, dated, onCreate }: {
       className="allday-grid"
       style={{ gridTemplateRows: `repeat(${lanes + todoRows}, 24px) minmax(8px, auto)` }}
       onPointerDown={(e) => {
-        if (e.button !== 0 || !getState().token || (e.target as Element).closest(".bar, .todo-chip")) return;
+        if (e.button !== 0 || !getState().authenticated || (e.target as Element).closest(".bar, .todo-chip")) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         const col = colAt(e.clientX);
         drag.current = { anchor: col, x: e.clientX, moved: false };

@@ -97,6 +97,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "reqwest",
+ "ring",
  "rrule",
  "rusqlite",
  "serde",

@@ -14,7 +14,9 @@ export interface CardState {
 }
 
 export interface CalState {
-  token: string | null;
+  authenticated: boolean;
+  authChecked: boolean;
+  reloginUrl: string;
   connection: Connection;
   /** first successful load done — afterwards we never show a blank loading page */
   ready: boolean;
@@ -40,7 +42,9 @@ export interface CalState {
 }
 
 let state: CalState = {
-  token: null,
+  authenticated: false,
+  authChecked: false,
+  reloginUrl: "/auth/login",
   connection: "offline",
   ready: false,
   loadedKey: "",

@@ -112,7 +112,7 @@ function InboxButton() {
 export function Toolbar() {
   const day = useCal((s) => s.day);
   const mode = useCal((s) => s.mode);
-  const token = useCal((s) => s.token);
+  const authenticated = useCal((s) => s.authenticated);
 
   return (
     <header className="toolbar">
@@ -140,7 +140,7 @@ export function Toolbar() {
             </button>
           ))}
         </div>
-        <button type="button" className="btn primary" disabled={!token} onClick={() => void openEventEditor(null)} title="新建日程 (N)">
+        <button type="button" className="btn primary" disabled={!authenticated} onClick={() => void openEventEditor(null)} title="新建日程 (N)">
           <Plus />新建
         </button>
       </div>

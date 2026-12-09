@@ -22,21 +22,23 @@ export function visibleDays(day: string, mode: Mode) {
 let session: AbortController | null = null;
 let inflight: AbortController | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+let sessionEpoch = 0;
 
 export function queueRefresh(delay = 60) {
   clearTimeout(refreshTimer);
-  if (getState().token) refreshTimer = setTimeout(refresh, delay);
+  if (getState().authenticated) refreshTimer = setTimeout(refresh, delay);
 }
 
 async function refresh() {
-  const { token, day } = getState();
-  if (!token) return;
+  const { authenticated, day } = getState();
+  if (!authenticated) return;
+  const epoch = sessionEpoch;
   inflight?.abort();
   const controller = new AbortController();
   inflight = controller;
   const key = windowKey(day);
   const days = gridDays(day);
-  const options = { token, signal: controller.signal };
+  const options = { signal: controller.signal };
   try {
     // Padding keeps civil all-day events that originate in a different timezone.
     const from = instant(addDays(days[0], -1), "00:00", getZone(), true);
@@ -49,7 +51,7 @@ async function refresh() {
       api<{ events: CalEvent[] }>("/v1/events?status=tentative", options),
       api<{ todos: Todo[] }>("/v1/todos?status=tentative", options),
     ]);
-    if (controller.signal.aborted || token !== getState().token) return;
+    if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
     setState({
       ready: true,
       loadedKey: key,
@@ -62,9 +64,9 @@ async function refresh() {
       todoProposals: todoProposals.todos,
     });
   } catch (error) {
-    if (controller.signal.aborted || token !== getState().token) return;
+    if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-      disconnect("访问令牌已失效。");
+      expireSession("登录会话已到期，请重新登录。");
     } else {
       setState({ notice: "暂时无法读取日历，连接恢复后会重新加载。" });
     }
@@ -73,29 +75,62 @@ async function refresh() {
 
 /* ── Session ─────────────────────────────────────────────── */
 
-export async function connect(token: string) {
-  const result = await api<{ timezone: string }>("/v1/agenda?include_todos=0", { token });
-  setZone(result.timezone);
-  session?.abort();
-  session = new AbortController();
-  setState({ token, connection: "retry", day: today(), mini: monthStart(today()), notice: "" });
-  queueRefresh(0);
-  void listen(token, session.signal, {
-    onStatus: (connection) => setState({ connection }),
-    onChange: () => queueRefresh(),
-    onUnauthorized: () => disconnect("访问令牌已失效。"),
-  });
+export async function bootstrap() {
+  const epoch = ++sessionEpoch;
+  try {
+    const result = await api<{ timezone: string }>("/v1/agenda?include_todos=0");
+    if (epoch !== sessionEpoch) return;
+    setZone(result.timezone);
+    session?.abort();
+    session = new AbortController();
+    setState({
+      authenticated: true,
+      authChecked: true,
+      reloginUrl: "/auth/login",
+      connection: "retry",
+      day: today(),
+      mini: monthStart(today()),
+      notice: "",
+    });
+    queueRefresh(0);
+    void listen(session.signal, {
+      onStatus: (connection) => setState({ connection }),
+      onChange: () => queueRefresh(),
+      onUnauthorized: () => expireSession("登录会话已到期，请重新登录。"),
+    });
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    const unauthorized = error instanceof ApiError && (error.status === 401 || error.status === 403);
+    expireSession(
+      unauthorized ? "请使用授权邮箱通过 Cloudflare Access 登录。" : "暂时无法连接 Cal，请刷新重试。",
+      "/auth/login",
+    );
+  }
 }
 
-export function disconnect(notice = "") {
+export function expireSession(notice = "", reloginUrl = "/auth/login") {
+  sessionEpoch++;
   session?.abort();
   inflight?.abort();
   clearTimeout(refreshTimer);
   setState({
-    token: null, connection: "offline", ready: false, loadedKey: "", notice,
+    authenticated: false, authChecked: true, reloginUrl,
+    connection: "offline", ready: false, loadedKey: "", notice,
     events: [], upcoming: [], todos: [], eventProposals: [], todoProposals: [],
     editor: null, card: null, inboxOpen: false, toast: null,
   });
+}
+
+export async function logout() {
+  await flushPendingDeletes();
+  let reloginUrl = "/auth/login?prompt=login";
+  try {
+    const reply = await api<{ ok: boolean; relogin_url?: string | null }>("/auth/logout", { method: "POST" });
+    if (reply.relogin_url) reloginUrl = reply.relogin_url;
+  } catch {
+    // Clear local state even if the network or session already dropped.
+  }
+  expireSession("已退出登录，重新进入需再次验证。", reloginUrl);
 }
 
 /* ── Navigation ──────────────────────────────────────────── */
@@ -129,6 +164,10 @@ export function toast(message: string, undo?: () => void) {
 }
 
 const report = (error: unknown) => {
+  if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+    expireSession("登录会话已到期，请重新登录。");
+    return;
+  }
   toast(error instanceof Error ? error.message : "操作失败");
   if (error instanceof ApiError && error.status === 409) queueRefresh(0);
 };
@@ -136,18 +175,17 @@ const report = (error: unknown) => {
 /* ── Editing ─────────────────────────────────────────────── */
 
 export function openEditor(editor: EditorState) {
-  if (!getState().token) return;
+  if (!getState().authenticated) return;
   setState({ editor, card: null, inboxOpen: false });
 }
 
 export async function openEventEditor(event: CalEvent | null, draft?: EventDraft, confirm = false) {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   let item = event;
   // Occurrences of a recurring series edit the whole series: load the master.
   if (item?.rrule) {
     try {
-      item = await api<CalEvent>(`/v1/events/${encodeURIComponent(item.id)}`, { token });
+      item = await api<CalEvent>(`/v1/events/${encodeURIComponent(item.id)}`);
     } catch (error) {
       report(error);
       return;
@@ -170,38 +208,41 @@ const resource = (kind: "event" | "todo", id?: string) =>
 
 /** Persist the editor. Returns an error message for the form, or null on success. */
 export async function submitEditor(body: Record<string, unknown>, key: string): Promise<string | null> {
-  const { editor, token } = getState();
-  if (!editor || !token) return null;
+  const { editor, authenticated } = getState();
+  if (!editor || !authenticated) return null;
   try {
     const { kind, item } = editor;
     if (kind === "event" && editor.confirm && item) {
       const { version, ...patch } = body;
-      await api(resource("event", item.id) + "/confirm", { method: "POST", token, key, body: { version, patch } });
+      await api(resource("event", item.id) + "/confirm", { method: "POST", key, body: { version, patch } });
       toast("提案已确认");
     } else {
-      await api(resource(kind, item?.id), { method: item ? "PATCH" : "POST", token, key, body });
+      await api(resource(kind, item?.id), { method: item ? "PATCH" : "POST", key, body });
       toast(kind === "event" ? "日程已保存" : "待办已保存");
     }
     closeEditor();
     queueRefresh(0);
     return null;
   } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      expireSession("登录会话已到期，请重新登录。");
+      return null;
+    }
     if (error instanceof ApiError && error.status === 409) queueRefresh(0);
     return error instanceof Error ? error.message : "保存失败";
   }
 }
 
 export async function cancelEvent(event: CalEvent) {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   const path = resource("event", event.id);
   try {
-    const result = await api<CalEvent>(path + "/cancel", { method: "POST", token, key: requestKey(), body: { version: event.version } });
+    const result = await api<CalEvent>(path + "/cancel", { method: "POST", key: requestKey(), body: { version: event.version } });
     setState((s) => ({ editor: null, card: null, events: s.events.filter((e) => e.id !== event.id) }));
     toast("日程已删除", async () => {
       try {
         await api(path + "/restore", {
-          method: "POST", token, body: { version: result.version },
+          method: "POST", body: { version: result.version },
           key: `cal-web:restore:${result.id}:${result.version}`,
         });
         toast("日程已恢复");
@@ -221,16 +262,15 @@ export async function cancelEvent(event: CalEvent) {
  *  Applied optimistically to every visible occurrence; recurring events shift the whole
  *  series by patching the master with the same deltas. */
 export async function resizeEvent(event: Ev, dStart: number, dEnd: number) {
-  const { token } = getState();
-  if (!token || (!dStart && !dEnd)) return;
+  if (!getState().authenticated || (!dStart && !dEnd)) return;
   const shift = (list: Ev[]) => list.map((e) => (e.id === event.id
     ? toEv({ ...e, start_at_ms: e.start_at_ms + dStart, end_at_ms: e.end_at_ms + dEnd })
     : e));
   setState((s) => ({ card: null, events: shift(s.events), upcoming: shift(s.upcoming) }));
   try {
-    const base = event.rrule ? await api<CalEvent>(resource("event", event.id), { token }) : event;
+    const base = event.rrule ? await api<CalEvent>(resource("event", event.id)) : event;
     await api(resource("event", event.id), {
-      method: "PATCH", token, key: requestKey(),
+      method: "PATCH", key: requestKey(),
       body: { version: base.version, start_at_ms: base.start_at_ms + dStart, end_at_ms: base.end_at_ms + dEnd, start_date: null, end_date: null },
     });
     toast(event.rrule ? "整个重复系列的时间已调整" : "时间已调整");
@@ -244,8 +284,7 @@ export async function resizeEvent(event: Ev, dStart: number, dEnd: number) {
 /* ── Todos ───────────────────────────────────────────────── */
 
 export async function toggleTodo(todo: Todo) {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   const done = todo.status === "done";
   // Optimistic: flip locally so the row animates into its new group immediately.
   setState((s) => ({
@@ -253,7 +292,7 @@ export async function toggleTodo(todo: Todo) {
       ? { ...t, status: done ? "todo" : "done", completed_at_ms: done ? null : Date.now() } : t),
   }));
   try {
-    await api(resource("todo", todo.id) + (done ? "/reopen" : "/complete"), { method: "POST", token, body: { version: todo.version } });
+    await api(resource("todo", todo.id) + (done ? "/reopen" : "/complete"), { method: "POST", body: { version: todo.version } });
   } catch (error) {
     report(error);
   } finally {
@@ -262,10 +301,9 @@ export async function toggleTodo(todo: Todo) {
 }
 
 export async function quickAddTodo(title: string, due?: { due_date?: string | null; due_at_ms?: number | null }) {
-  const { token } = getState();
-  if (!token || !title.trim()) return false;
+  if (!getState().authenticated || !title.trim()) return false;
   try {
-    await api(resource("todo"), { method: "POST", token, key: requestKey(), body: { title: title.trim(), ...due } });
+    await api(resource("todo"), { method: "POST", key: requestKey(), body: { title: title.trim(), ...due } });
     queueRefresh(0);
     return true;
   } catch (error) {
@@ -276,11 +314,10 @@ export async function quickAddTodo(title: string, due?: { due_date?: string | nu
 
 /** Dropping a todo on the calendar schedules it: a time slot sets `due_at_ms`, a day sets `due_date`. */
 export async function scheduleTodo(todo: Todo, due: { due_date: string | null; due_at_ms: number | null }) {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   setState((s) => ({ todos: s.todos.map((t) => (t.id === todo.id ? { ...t, ...due } : t)), draggingTodo: null }));
   try {
-    await api(resource("todo", todo.id), { method: "PATCH", token, body: { version: todo.version, ...due } });
+    await api(resource("todo", todo.id), { method: "PATCH", body: { version: todo.version, ...due } });
     toast(`「${todo.title}」已排期`);
   } catch (error) {
     report(error);
@@ -299,11 +336,10 @@ const pendingDeletes = new Map<string, { todo: Todo; timer: ReturnType<typeof se
 
 async function commitDelete(id: string) {
   const pending = pendingDeletes.get(id);
-  const { token } = getState();
-  if (!pending || !token) return;
+  if (!pending || !getState().authenticated) return;
   pendingDeletes.delete(id);
   try {
-    await api(resource("todo", id) + "/cancel", { method: "POST", token, body: { version: pending.todo.version } });
+    await api(resource("todo", id) + "/cancel", { method: "POST", body: { version: pending.todo.version } });
   } catch (error) {
     report(error);
   } finally {
@@ -311,8 +347,18 @@ async function commitDelete(id: string) {
   }
 }
 
+async function flushPendingDeletes() {
+  if (!getState().authenticated || pendingDeletes.size === 0) return;
+  const items = Array.from(pendingDeletes.entries());
+  pendingDeletes.clear();
+  await Promise.allSettled(items.map(([id, { todo, timer }]) => {
+    clearTimeout(timer);
+    return api(resource("todo", id) + "/cancel", { method: "POST", body: { version: todo.version } });
+  }));
+}
+
 export function deleteTodo(todo: Todo) {
-  if (!getState().token) return;
+  if (!getState().authenticated) return;
   const timer = setTimeout(() => void commitDelete(todo.id), UNDO_MS);
   pendingDeletes.set(todo.id, { todo, timer });
   setState((s) => ({ todos: s.todos.filter((t) => t.id !== todo.id), editor: s.editor?.item?.id === todo.id ? null : s.editor }));
@@ -328,13 +374,12 @@ export function deleteTodo(todo: Todo) {
 
 // Closing the page inside the undo window must not silently drop the delete.
 addEventListener("pagehide", () => {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   for (const [id, { todo, timer }] of pendingDeletes) {
     clearTimeout(timer);
     void fetch(resource("todo", id) + "/cancel", {
-      method: "POST", keepalive: true,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      method: "POST", keepalive: true, credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Cal-Request": "1" },
       body: JSON.stringify({ version: todo.version }),
     });
   }
@@ -344,8 +389,7 @@ addEventListener("pagehide", () => {
 /* ── Proposals ───────────────────────────────────────────── */
 
 export async function actOnProposal(kind: "event" | "todo", item: Ev | Todo, action: "confirm" | "dismiss") {
-  const { token } = getState();
-  if (!token) return;
+  if (!getState().authenticated) return;
   // Optimistic: confirmed events "settle" in place, dismissed ones fade out.
   if (kind === "event") {
     setState((s) => ({
@@ -359,7 +403,7 @@ export async function actOnProposal(kind: "event" | "todo", item: Ev | Todo, act
   }
   try {
     await api(resource(kind, item.id) + "/" + action, {
-      method: "POST", token, body: { version: item.version },
+      method: "POST", body: { version: item.version },
       key: `cal-web:${action}:${kind}:${item.id}:${item.version}`,
     });
     toast(action === "confirm" ? "提案已确认" : "提案已忽略");

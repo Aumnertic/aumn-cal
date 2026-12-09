@@ -1,4 +1,5 @@
 use crate::{
+    access::{self, CallbackQuery, LoginQuery},
     auth::Actor,
     config::Config,
     db::{self, Db},
@@ -42,6 +43,7 @@ use tokio::{
 pub struct App {
     pub db: Db,
     pub config: Arc<Config>,
+    pub access: access::Service,
     pub sync: sync::Handle,
     stopping: watch::Sender<bool>,
 }
@@ -50,12 +52,14 @@ impl App {
     pub fn new(db: Db, config: Config) -> anyhow::Result<(Self, Option<sync::Worker>)> {
         config.validate()?;
         let config = Arc::new(config);
+        let access = access::Service::new(db.clone(), config.clone())?;
         let (sync, worker) = sync::Handle::new(db.clone(), config.clone())?;
         let (stopping, _) = watch::channel(false);
         Ok((
             Self {
                 db,
                 config,
+                access,
                 sync,
                 stopping,
             },
@@ -65,7 +69,7 @@ impl App {
 }
 
 pub fn router(app: App) -> Router {
-    let protected = Router::new()
+    let api = Router::new()
         .route("/v1/agenda", get(agenda))
         .route("/v1/reminders/due", get(reminders))
         .route("/v1/events", get(list_events).post(add_event))
@@ -82,14 +86,24 @@ pub fn router(app: App) -> Router {
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
+        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate_api));
+    let mcp = Router::new()
         .route("/mcp", post(mcp::request))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            authenticate_bearer,
+        ));
     Router::new()
-        .merge(protected)
-        .route("/", get(web::page))
+        .merge(api)
+        .merge(mcp)
+        .route("/", get(index_page))
         .route("/cal.css", get(web::css))
         .route("/cal.js", get(web::javascript))
         .route("/cal-mark.svg", get(web::mark))
+        .route("/auth/login", get(auth_login))
+        .route("/auth/callback", get(auth_callback))
+        .route("/auth/session", get(auth_session))
+        .route("/auth/logout", post(auth_logout))
         .route("/healthz", get(health))
         .route("/ics/{token}/calendar.ics", get(feed))
         .route("/webhooks/google-cal", post(webhook))
@@ -97,10 +111,68 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
-async fn authenticate(State(app): State<App>, mut req: Request, next: Next) -> Result<Response> {
+async fn authenticate_bearer(
+    State(app): State<App>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response> {
     let actor = app.config.tokens.authenticate(req.headers())?;
     req.extensions_mut().insert(actor);
     Ok(next.run(req).await)
+}
+
+async fn authenticate_api(
+    State(app): State<App>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response> {
+    let actor = if req.headers().contains_key(header::AUTHORIZATION) {
+        app.config.tokens.authenticate(req.headers())?
+    } else {
+        app.access
+            .authenticate_request(req.method(), req.headers())
+            .await?
+    };
+    req.extensions_mut().insert(actor);
+    Ok(next.run(req).await)
+}
+
+async fn index_page(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    if app.access.is_oidc_enabled() && app.access.verify_session(&headers).await?.is_none() {
+        let location = app.access.login_redirect_path(&headers);
+        let mut response = Response::new(axum::body::Body::empty());
+        *response.status_mut() = StatusCode::FOUND;
+        response
+            .headers_mut()
+            .insert(header::LOCATION, axum::http::HeaderValue::from_static(location));
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+        return Ok(response);
+    }
+    Ok(web::page().await.into_response())
+}
+
+async fn auth_login(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Response> {
+    let query: LoginQuery = query(raw)?;
+    app.access.start_login(query)
+}
+
+async fn auth_callback(
+    State(app): State<App>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Result<Response> {
+    let query: CallbackQuery = query(raw)?;
+    app.access.callback(&headers, query).await
+}
+
+async fn auth_session(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    app.access.session_status(&headers).await
+}
+
+async fn auth_logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    app.access.logout(&headers).await
 }
 
 pub struct Input<T>(pub T);
@@ -403,7 +475,9 @@ async fn sync_now(
 async fn health(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
     let health = app.sync.health(&app.db).await?;
     let google_state = health.state();
-    let google = if app.config.tokens.authenticate(&headers).is_ok() {
+    let authed = app.config.tokens.authenticate(&headers).is_ok()
+        || app.access.verify_session(&headers).await?.is_some();
+    let google = if authed {
         let mut value =
             serde_json::to_value(health).map_err(|error| Error::Internal(error.into()))?;
         value["status"] = json!(google_state);

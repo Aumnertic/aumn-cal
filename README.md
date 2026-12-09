@@ -18,10 +18,11 @@ timezone = "Asia/Shanghai"
 EOF_CONFIG
 export AUMN_CAL_CONFIG="$workdir/cal.toml"
 export AUMN_CAL_HUMAN_TOKEN="$(openssl rand -hex 32)"
+export AUMN_CAL_LOCAL_DEV=1
 target/release/aumn-cal serve
 ```
 
-浏览器打开 `http://127.0.0.1:18082/`，用 `AUMN_CAL_HUMAN_TOKEN` 连接。网页面向桌面：左侧是「现在 / 下一个」、待办收件箱和小月历，右侧是日 / 周 / 月日历；日程、带日期的待办和 Agent 提案都显示在同一张日历上，提案可在原位确认或忽略。在空白处拖动新建日程，把待办拖到日历上即排期。快捷键：`T` 今天、`←/→` 翻页、`D/W/M` 切换视图、`N` 新建日程、`C` 新建待办。页面和字标随二进制提供。浏览器只在当前页面内存中保留访问令牌。前端开发时运行 `cd web && npm run dev`，Vite 会把 `/v1` 代理到 `127.0.0.1:18082`。
+线上网页通过 Cloudflare Access OIDC 验证授权邮箱，回调后签发 30 天持久化 `HttpOnly` 会话 Cookie（服务端落库 SHA-256 哈希，刷新或重开浏览器直接进入，主动退出立即吊销）；本机回环开发设 `AUMN_CAL_LOCAL_DEV=1` 后可直接打开 `http://127.0.0.1:18082/` 免密调试。网页面向桌面：左侧是「现在 / 下一个」、待办收件箱和小月历，右侧是日 / 周 / 月日历；日程、带日期的待办和 Agent 提案都显示在同一张日历上，提案可在原位确认或忽略。在空白处拖动新建日程，把待办拖到日历上即排期。快捷键：`T` 今天、`←/→` 翻页、`D/W/M` 切换视图、`N` 新建日程、`C` 新建待办。页面和字标随二进制提供。前端开发时运行 `cd web && npm run dev`，Vite 会把 `/v1` 与 `/auth` 代理到 `127.0.0.1:18082`。
 
 在使用同一组配置和凭据的终端中运行这些命令。默认使用 UDS，`--url` 可指向 HTTPS 或回环 HTTP。独立调用方可用 `AUMN_CAL_TOKEN` 提供自己的 Bearer 凭据。
 
@@ -44,7 +45,7 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 - 日程 PATCH 和状态切换可带 `Idempotency-Key`。同一身份用同一个键重试同一请求时，服务返回第一次成功提交的响应。复用该键提交不同请求时返回 HTTP 409。
 - `GET /v1/sync?updated_since_ms=0` 返回两类资源的记录及 `cursor_ms`。后续使用响应中的游标。取消和忽略的记录保留状态，客户端可据此更新自己的副本。
 - `recurrence_overrides` 按重复日程 ID 返回例外列表。收到某个 ID 时应替换该系列的完整列表，空数组表示清空。`original_at_ms` 指定应从重复规则中排除的原时刻，`event_id` 指向独立实例，值为 `null` 时该时刻没有实例。独立实例只在其本身与所属系列均已确认时展示。
-- `GET /v1/sync/stream` 以 Bearer 鉴权提供 SSE。帧名为 `change`，`id` 和 JSON 的 `cursor_ms` 都是已提交的 SQLite 游标。后台同步和 REST 写入共用通知，密集提交可能合并为最新游标。重连可带 `Last-Event-ID` 或 `updated_since_ms`。浏览器据此重新读取当前视图，维护离线副本的调用方可以读取 `/v1/sync`。
+- `GET /v1/sync/stream` 接受 Bearer 凭据或网页会话 Cookie 提供 SSE。帧名为 `change`，`id` 和 JSON 的 `cursor_ms` 都是已提交的 SQLite 游标。后台同步和 REST 写入共用通知，密集提交可能合并为最新游标。重连可带 `Last-Event-ID` 或 `updated_since_ms`。浏览器据此重新读取当前视图，维护离线副本的调用方可以读取 `/v1/sync`。
 - `POST /v1/import/ics?source=infra_renewal` 可直接发送 `text/calendar`。采用 UID 去重，支持全天、IANA 时区、基础重复规则和提前提醒。重复实例例外在导出流中用 EXDATE 和独立事件表示。订阅用 `/ics/<feed-token>/calendar.ics`，应将整个链接视为凭据。
 - `POST /mcp` 接受带 Bearer 的 Streamable HTTP JSON-RPC。用 `tools/list` 获取工具契约，带 `Origin` 的请求须匹配配置中的 `mcp_origins`。
 - `/healthz` 公共响应提供服务与 Google 状态，Bearer 请求可读取队列和同步通道状态。`aumn-cal sync now` 需要 human 凭据。

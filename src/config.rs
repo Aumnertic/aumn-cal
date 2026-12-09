@@ -20,6 +20,7 @@ pub struct Config {
     pub database: PathBuf,
     pub timezone: String,
     pub mcp_origins: Vec<String>,
+    pub access: Access,
     pub google: Google,
     #[serde(skip)]
     pub tokens: Tokens,
@@ -33,6 +34,7 @@ impl Default for Config {
             database: "/var/lib/aumn-cal/cal.db".into(),
             timezone: "Asia/Shanghai".into(),
             mcp_origins: Vec::new(),
+            access: Access::default(),
             google: Google::default(),
             tokens: Tokens::default(),
         }
@@ -54,6 +56,11 @@ impl Config {
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
         config.tokens = Tokens::from_env();
+        config.access.client_id = env("AUMN_CAL_ACCESS_CLIENT_ID");
+        config.access.client_secret = env("AUMN_CAL_ACCESS_CLIENT_SECRET");
+        if env("AUMN_CAL_LOCAL_DEV").is_some_and(|v| matches!(v.as_str(), "1" | "true")) {
+            config.access.local_dev = true;
+        }
         config.google.client_id = env("AUMN_CAL_GOOGLE_CLIENT_ID");
         config.google.client_secret = env("AUMN_CAL_GOOGLE_CLIENT_SECRET");
         config.validate()?;
@@ -70,12 +77,206 @@ impl Config {
                 "MCP allowlist entries must be serialized origins"
             );
         }
+        self.access.validate(self.listen)?;
         self.google.validate()
     }
 }
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Access {
+    pub enabled: bool,
+    pub local_dev: bool,
+    pub team_domain: String,
+    pub redirect_uri: Option<Url>,
+    pub allowed_emails: Vec<String>,
+    pub session_ttl_hours: u64,
+    pub issuer: Option<String>,
+    pub authorization_url: Option<Url>,
+    pub token_url: Option<Url>,
+    pub jwks_url: Option<Url>,
+    pub logout_url: Option<Url>,
+    #[serde(skip)]
+    pub client_id: Option<String>,
+    #[serde(skip)]
+    pub client_secret: Option<String>,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            local_dev: false,
+            team_domain: String::new(),
+            redirect_uri: None,
+            allowed_emails: Vec::new(),
+            session_ttl_hours: 720,
+            issuer: None,
+            authorization_url: None,
+            token_url: None,
+            jwks_url: None,
+            logout_url: None,
+            client_id: None,
+            client_secret: None,
+        }
+    }
+}
+
+pub struct AccessEndpoints {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: Url,
+    pub origin: String,
+    pub issuer: String,
+    pub authorization_url: Url,
+    pub token_url: Url,
+    pub jwks_url: Url,
+    pub logout_url: Option<Url>,
+    pub secure_cookie: bool,
+    pub session_ttl_secs: u64,
+}
+
+impl Access {
+    pub fn allows_email(&self, email: &str) -> bool {
+        let candidate = email.trim();
+        !candidate.is_empty()
+            && self
+                .allowed_emails
+                .iter()
+                .any(|allowed| allowed.trim().eq_ignore_ascii_case(candidate))
+    }
+
+    pub fn endpoints(&self) -> Result<AccessEndpoints> {
+        let client_id = self
+            .client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .context("AUMN_CAL_ACCESS_CLIENT_ID is required when access.enabled is true")?
+            .to_owned();
+        let client_secret = self
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .context("AUMN_CAL_ACCESS_CLIENT_SECRET is required when access.enabled is true")?
+            .to_owned();
+        let redirect_uri = self
+            .redirect_uri
+            .clone()
+            .context("access.redirect_uri is required when access.enabled is true")?;
+        validate_endpoint_url(&redirect_uri, "Access redirect_uri")?;
+        ensure!(
+            redirect_uri.path() == "/auth/callback" && redirect_uri.query().is_none(),
+            "access.redirect_uri must point to /auth/callback without query parameters"
+        );
+        let team = self.team_domain.trim().trim_end_matches('/');
+        let issuer = match self.issuer.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(issuer) => issuer.trim_end_matches('/').to_owned(),
+            None => {
+                ensure!(
+                    !team.is_empty()
+                        && !team.contains('/')
+                        && team
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+                    "access.team_domain must be a valid Cloudflare Access hostname"
+                );
+                format!("https://{team}/cdn-cgi/access/sso/oidc/{client_id}")
+            }
+        };
+        let parse_or = |override_url: &Option<Url>, suffix: &str, label: &str| -> Result<Url> {
+            let url = match override_url {
+                Some(url) => url.clone(),
+                None => Url::parse(&format!("{issuer}/{suffix}"))
+                    .with_context(|| format!("build Access {label} URL"))?,
+            };
+            validate_endpoint_url(&url, label)?;
+            Ok(url)
+        };
+        let authorization_url = parse_or(&self.authorization_url, "authorization", "Access authorization_url")?;
+        let token_url = parse_or(&self.token_url, "token", "Access token_url")?;
+        let jwks_url = parse_or(&self.jwks_url, "jwks", "Access jwks_url")?;
+        let logout_url = match &self.logout_url {
+            Some(url) => {
+                validate_endpoint_url(url, "Access logout_url")?;
+                Some(url.clone())
+            }
+            None if !team.is_empty() => {
+                let url = Url::parse(&format!("https://{team}/cdn-cgi/access/logout"))
+                    .context("build Access logout URL")?;
+                validate_endpoint_url(&url, "Access logout_url")?;
+                Some(url)
+            }
+            None => None,
+        };
+        ensure!(
+            (1..=8760).contains(&self.session_ttl_hours),
+            "access.session_ttl_hours must be between 1 and 8760"
+        );
+        let secure_cookie = redirect_uri.scheme() == "https";
+        let origin = redirect_uri.origin().ascii_serialization();
+        Ok(AccessEndpoints {
+            client_id,
+            client_secret,
+            redirect_uri,
+            origin,
+            issuer,
+            authorization_url,
+            token_url,
+            jwks_url,
+            logout_url,
+            secure_cookie,
+            session_ttl_secs: self.session_ttl_hours * 3600,
+        })
+    }
+
+    fn validate(&self, listen: SocketAddr) -> Result<()> {
+        if self.local_dev {
+            ensure!(
+                !self.enabled,
+                "access.local_dev cannot be combined with access.enabled"
+            );
+            ensure!(
+                listen.ip().is_loopback(),
+                "access.local_dev requires a loopback listen address"
+            );
+        }
+        if !self.enabled {
+            return Ok(());
+        }
+        ensure!(
+            !self.allowed_emails.is_empty(),
+            "access.allowed_emails must list at least one authorized email"
+        );
+        for email in &self.allowed_emails {
+            let trimmed = email.trim();
+            let valid = trimmed
+                .split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+            ensure!(valid, "invalid email in access.allowed_emails");
+        }
+        self.endpoints()?;
+        Ok(())
+    }
+}
+
+fn validate_endpoint_url(url: &Url, label: &str) -> Result<()> {
+    ensure!(
+        url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))),
+        "{label} must use HTTPS or loopback HTTP"
+    );
+    ensure!(
+        url.username().is_empty() && url.password().is_none() && url.fragment().is_none(),
+        "{label} must not include userinfo or fragment"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Deserialize)]

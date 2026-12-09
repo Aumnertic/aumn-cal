@@ -4,6 +4,15 @@ database = "/var/lib/aumn-cal/cal.db"
 timezone = "Asia/Shanghai"
 mcp_origins = ["https://cal.aumnertic.top"]
 
+[access]
+enabled = false
+team_domain = "cool-hill-a857.cloudflareaccess.com"
+redirect_uri = "https://cal.aumnertic.top/auth/callback"
+allowed_emails = ["hznuzc@gmail.com"]
+session_ttl_hours = 720
+# OIDC client ID and secret come from AUMN_CAL_ACCESS_CLIENT_ID and
+# AUMN_CAL_ACCESS_CLIENT_SECRET.
+
 [google]
 enabled = false
 calendar = "primary"

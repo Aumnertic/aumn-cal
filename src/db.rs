@@ -25,7 +25,7 @@ impl Db {
         connection.set_prepared_statement_cache_capacity(64);
         let tx = connection.unchecked_transaction()?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 2 {
+        if version > 3 {
             anyhow::bail!("unsupported cal.db schema version {version}");
         }
         if version == 0 {
@@ -34,6 +34,10 @@ impl Db {
         if version < 2 {
             tx.execute_batch(include_str!("../migrations/0002_sync_recovery.sql"))?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../migrations/0003_web_sessions.sql"))?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         let (changes, _) = watch::channel(cursor(&connection)?);

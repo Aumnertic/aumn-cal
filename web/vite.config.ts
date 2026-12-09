@@ -23,6 +23,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/v1": { target: "http://127.0.0.1:18082", changeOrigin: false },
+      "/auth": { target: "http://127.0.0.1:18082", changeOrigin: false },
       "/healthz": "http://127.0.0.1:18082",
     },
   },
