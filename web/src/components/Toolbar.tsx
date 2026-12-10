@@ -1,10 +1,21 @@
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { setState, useCal } from "../store";
-import { actOnProposal, goToday, openEventEditor, selectDay, setMode, step } from "../actions";
+import {
+  actOnProposal,
+  goToday,
+  openEventEditor,
+  openGoalEditor,
+  openTodoEditor,
+  openTrackingEditor,
+  selectDay,
+  setMode,
+  setSurface,
+  step,
+} from "../actions";
 import { addDays, dayOfMonth, eventTime, monday, monthOf, yearOf, weekdayLabel } from "../time";
 import type { Mode } from "../types";
-import { Check, ChevronLeft, ChevronRight, Close, Inbox, Plus } from "./Icons";
+import { Check, ChevronLeft, ChevronRight, Close, Inbox, Plus, Target, Timeline } from "./Icons";
 
 const MODES: { value: Mode; label: string; key: string }[] = [
   { value: "day", label: "日", key: "D" },
@@ -40,7 +51,6 @@ function InboxButton() {
 
   if (!count && !open) return null;
 
-  /** Jump to the proposal on the calendar and pop its card open in place. */
   const reveal = (key: string, date: string) => {
     setState({ inboxOpen: false });
     selectDay(date);
@@ -112,36 +122,169 @@ function InboxButton() {
 export function Toolbar() {
   const day = useCal((s) => s.day);
   const mode = useCal((s) => s.mode);
+  const surface = useCal((s) => s.surface);
   const authenticated = useCal((s) => s.authenticated);
+  const openTodos = useCal(
+    (s) => s.todos.filter((t) => t.status === "todo" && !t.parent_id).length + s.todoProposals.length,
+  );
+  const activeTracks = useCal((s) => s.trackedItems.filter((t) => t.status === "active").length);
+  const activeGoals = useCal((s) => s.goals.filter((g) => g.status === "active").length);
+
+  const activeView = surface === "calendar" ? mode : surface;
+
+  const handleCreate = () => {
+    if (surface === "goals") openGoalEditor(null);
+    else if (surface === "tracking") openTrackingEditor(null);
+    else if (surface === "todos") openTodoEditor(null);
+    else void openEventEditor(null);
+  };
+
+  const createLabel =
+    surface === "goals"
+      ? "新建目标"
+      : surface === "tracking"
+      ? "新建跟踪"
+      : surface === "todos"
+      ? "新建待办"
+      : "新建";
+  const createTitle =
+    surface === "goals"
+      ? "新建目标"
+      : surface === "tracking"
+      ? "新建跟踪事项"
+      : surface === "todos"
+      ? "新建待办 (C)"
+      : "新建日程 (N)";
 
   return (
     <header className="toolbar">
       <div className="toolbar-title">
-        <h1>
-          <motion.span key={`${yearOf(day)}-${monthOf(day)}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
-            {monthOf(day)} 月
-          </motion.span>
-          <small>{yearOf(day)}</small>
-        </h1>
-        <span className="toolbar-range">{rangeLabel(day, mode)}</span>
+        {surface === "calendar" ? (
+          <>
+            <h1>
+              <motion.span key={`${yearOf(day)}-${monthOf(day)}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
+                {monthOf(day)} 月
+              </motion.span>
+              <small>{yearOf(day)}</small>
+            </h1>
+            <span className="toolbar-range">{rangeLabel(day, mode)}</span>
+          </>
+        ) : surface === "todos" ? (
+          <>
+            <h1>
+              <span>待办清单</span>
+              <small>Todos</small>
+            </h1>
+            <span className="toolbar-range">个人收件箱、子任务与排期清单</span>
+          </>
+        ) : surface === "tracking" ? (
+          <>
+            <h1>
+              <span>事项跟踪</span>
+              <small>Tracking</small>
+            </h1>
+            <span className="toolbar-range">开放问题账本与进展时间线</span>
+          </>
+        ) : (
+          <>
+            <h1>
+              <span>目标面板</span>
+              <small>Goals</small>
+            </h1>
+            <span className="toolbar-range">长期目标、关键里程碑与推进度汇总</span>
+          </>
+        )}
       </div>
-      <div className="toolbar-nav">
-        <button type="button" className="btn ghost sm" onClick={goToday} title="回到今天 (T)">今天</button>
-        <button type="button" className="icon-btn" onClick={() => step(-1)} aria-label="上一页" title="上一页 (←)"><ChevronLeft /></button>
-        <button type="button" className="icon-btn" onClick={() => step(1)} aria-label="下一页" title="下一页 (→)"><ChevronRight /></button>
-      </div>
+      {surface === "calendar" && (
+        <div className="toolbar-nav">
+          <button type="button" className="btn ghost sm" onClick={goToday} title="回到今天 (T)">今天</button>
+          <button type="button" className="icon-btn" onClick={() => step(-1)} aria-label="上一页" title="上一页 (←)"><ChevronLeft /></button>
+          <button type="button" className="icon-btn" onClick={() => step(1)} aria-label="下一页" title="下一页 (→)"><ChevronRight /></button>
+        </div>
+      )}
       <div className="toolbar-end">
         <InboxButton />
-        <div className="segmented" role="group" aria-label="视图">
+        <div className="segmented" role="group" aria-label="视图与面板">
           {MODES.map((m) => (
-            <button key={m.value} type="button" aria-pressed={mode === m.value} onClick={() => setMode(m.value)} title={`${m.label} (${m.key})`}>
-              {mode === m.value && <motion.span layoutId="mode-pill" className="seg-pill" transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
+            <button
+              key={m.value}
+              type="button"
+              aria-pressed={activeView === m.value}
+              onClick={() => setMode(m.value)}
+              title={`${m.label}视图 (${m.key})`}
+            >
+              {activeView === m.value && (
+                <motion.span
+                  layoutId="mode-pill"
+                  className="seg-pill"
+                  transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                />
+              )}
               <span className="seg-label">{m.label}</span>
             </button>
           ))}
+          <span className="seg-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="mobile-only-seg"
+            aria-pressed={activeView === "todos"}
+            onClick={() => setSurface("todos")}
+            title="待办清单"
+          >
+            {activeView === "todos" && (
+              <motion.span
+                layoutId="mode-pill"
+                className="seg-pill"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+              />
+            )}
+            <span className="seg-label seg-with-icon">
+              <Check />待办{openTodos > 0 && <em>{openTodos}</em>}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === "tracking"}
+            onClick={() => setSurface("tracking")}
+            title="跟踪面板 (K)"
+          >
+            {activeView === "tracking" && (
+              <motion.span
+                layoutId="mode-pill"
+                className="seg-pill"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+              />
+            )}
+            <span className="seg-label seg-with-icon">
+              <Timeline />跟踪{activeTracks > 0 && <em>{activeTracks}</em>}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === "goals"}
+            onClick={() => setSurface("goals")}
+            title="目标面板 (G)"
+          >
+            {activeView === "goals" && (
+              <motion.span
+                layoutId="mode-pill"
+                className="seg-pill"
+                transition={{ type: "spring", stiffness: 500, damping: 38 }}
+              />
+            )}
+            <span className="seg-label seg-with-icon">
+              <Target />目标{activeGoals > 0 && <em>{activeGoals}</em>}
+            </span>
+          </button>
         </div>
-        <button type="button" className="btn primary" disabled={!authenticated} onClick={() => void openEventEditor(null)} title="新建日程 (N)">
-          <Plus />新建
+        <button
+          type="button"
+          className="btn primary"
+          disabled={!authenticated}
+          onClick={handleCreate}
+          title={createTitle}
+        >
+          <Plus />{createLabel}
         </button>
       </div>
     </header>

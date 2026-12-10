@@ -17,3 +17,12 @@ export const Inbox = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="
 export const Check = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="m3.5 8.5 3 3 6-7" /></svg>;
 export const Trash = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" /></svg>;
 export const Edit = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M10.5 3 13 5.5 6 12.5H3.5V10L10.5 3Z" /></svg>;
+export const Target = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="8" cy="8" r="5.8" /><circle cx="8" cy="8" r="2.8" /><circle cx="8" cy="8" r="0.9" fill="currentColor" /></svg>;
+export const Timeline = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M4 3v10" /><circle cx="4" cy="4.5" r="1.4" fill="currentColor" /><circle cx="4" cy="11" r="1.4" /><path d="M7.5 4.5h5.5M7.5 8h4M7.5 11.5h5" /></svg>;
+export const ArrowUpRight = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" /></svg>;
+export const Search = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><circle cx="7.2" cy="7.2" r="4.4" /><path d="m10.5 10.5 3 3" /></svg>;
+export const Flag = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M3.8 2.8v10.5M3.8 3.2h7.6l-1.6 2.6 1.6 2.6H3.8" /></svg>;
+export const Pause = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M6 4v8M10 4v8" /></svg>;
+export const Reopen = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M3 6.5V3h3.5" /><path d="M3.4 3.4A5.5 5.5 0 1 1 2.8 9" /></svg>;
+export const Archive = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><rect x="2.3" y="3" width="11.4" height="2.8" rx="0.8" /><path d="M3.4 5.8v6.4a1 1 0 0 0 1 1h7.2a1 1 0 0 0 1-1V5.8M6.5 8.6h3" /></svg>;
+export const LinkIcon = (p: SVGProps<SVGSVGElement>) => <svg {...base(p)}><path d="M6.8 9.2 9.2 6.8" /><path d="M5.6 11.8 4.4 13a2.4 2.4 0 0 1-3.4-3.4l1.6-1.6a2.4 2.4 0 0 1 3.4 0" transform="translate(1 -1)" /><path d="m9.4 4.2 1.2-1.2a2.4 2.4 0 0 1 3.4 3.4l-1.6 1.6a2.4 2.4 0 0 1-3.4 0" transform="translate(-0.6 0.6)" /></svg>;

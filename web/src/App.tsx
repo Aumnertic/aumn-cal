@@ -1,12 +1,26 @@
 import { useEffect, useMemo } from "react";
 import { useCal, getState, setState } from "./store";
-import { bootstrap, goToday, logout, openEventEditor, openTodoEditor, setMode, step, visibleDays } from "./actions";
+import {
+  bootstrap,
+  goToday,
+  logout,
+  openEventEditor,
+  openGoalEditor,
+  openTodoEditor,
+  openTrackingEditor,
+  setMode,
+  setSurface,
+  step,
+  visibleDays,
+} from "./actions";
 import { Toolbar } from "./components/Toolbar";
 import { NowCard } from "./components/NowCard";
-import { TodoPanel } from "./components/TodoPanel";
+import { TodoPanel, TodosBoard } from "./components/TodoPanel";
 import { MiniMonth } from "./components/MiniMonth";
 import { TimeGrid } from "./components/TimeGrid";
 import { MonthView } from "./components/MonthView";
+import { TrackingPanel } from "./components/TrackingPanel";
+import { GoalPanel } from "./components/GoalPanel";
 import { EventCard } from "./components/EventCard";
 import { Editor } from "./components/Editor";
 import { AccessGate, Toast } from "./components/Overlays";
@@ -32,12 +46,18 @@ function Brand() {
   );
 }
 
-function Calendar() {
+function MainSurface() {
   const day = useCal((s) => s.day);
   const mode = useCal((s) => s.mode);
+  const surface = useCal((s) => s.surface);
   const notice = useCal((s) => s.notice);
   const authenticated = useCal((s) => s.authenticated);
   const days = useMemo(() => visibleDays(day, mode), [day, mode]);
+
+  if (surface === "todos") return <TodosBoard />;
+  if (surface === "tracking") return <TrackingPanel />;
+  if (surface === "goals") return <GoalPanel />;
+
   return (
     <section className="calendar" aria-label="日历">
       {notice && authenticated && <p className="notice">{notice}</p>}
@@ -55,7 +75,15 @@ function useShortcuts() {
       d: () => setMode("day"),
       w: () => setMode("week"),
       m: () => setMode("month"),
-      n: () => void openEventEditor(null),
+      k: () => setSurface("tracking"),
+      g: () => setSurface("goals"),
+      n: () => {
+        const s = getState().surface;
+        if (s === "goals") openGoalEditor(null);
+        else if (s === "tracking") openTrackingEditor(null);
+        else if (s === "todos") openTodoEditor(null);
+        else void openEventEditor(null);
+      },
       c: () => openTodoEditor(null),
       escape: () => setState({ card: null, inboxOpen: false }),
     };
@@ -91,7 +119,7 @@ export function App() {
       </aside>
       <main className="main">
         <Toolbar />
-        <Calendar />
+        <MainSurface />
       </main>
       <EventCard />
       <Editor />

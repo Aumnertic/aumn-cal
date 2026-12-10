@@ -3,8 +3,11 @@ use crate::{
     db,
     error::{Error, Result},
     events::{self, Action, Edit, EventQuery},
+    goals::{self, GoalAction},
     server::App,
-    todos, views,
+    todos,
+    tracking::{self, DetailQuery, NewTrackedUpdate, TrackingAction},
+    views,
 };
 use axum::{
     Extension, Json,
@@ -149,6 +152,39 @@ const TOOLS: &[(&str, &str)] = &[
         "todo_action",
         "Apply a version-checked edit, confirm, complete, reopen, cancel, or dismiss to a todo.",
     ),
+    (
+        "goals",
+        "List goals with milestone, todo, and tracking progress rollups.",
+    ),
+    (
+        "get_goal",
+        "Read a goal together with its linked todos and tracked items.",
+    ),
+    ("add_goal", "Create an active long-horizon goal."),
+    (
+        "goal_action",
+        "Apply a version-checked edit, complete, pause, reopen, archive, or toggle_milestone to a goal.",
+    ),
+    (
+        "tracking",
+        "List or search cross-session tracked items.",
+    ),
+    (
+        "get_tracking",
+        "Read a tracked item and its chronological progress timeline.",
+    ),
+    (
+        "add_tracking",
+        "Create a tracked item with its initial timeline entry.",
+    ),
+    (
+        "append_tracking_update",
+        "Append a deduplicated progress entry to a tracked item timeline.",
+    ),
+    (
+        "tracking_action",
+        "Apply a version-checked edit, complete, pause, reopen, or cancel to a tracked item.",
+    ),
 ];
 
 fn tools() -> Vec<Value> {
@@ -159,6 +195,7 @@ fn tools() -> Vec<Value> {
             "events" => (json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},"status":{"type":"string"},
                 "source":{"type":"string"},"external_id":{"type":"string"}}), vec![]),
             "todos" => (json!({"status":{"type":"string"},"list_slug":{"type":"string"},"parent_id":{"type":"string"},
+                "goal_id":{"type":"string"},"tracked_item_id":{"type":"string"},
                 "source":{"type":"string"},"external_id":{"type":"string"}}), vec![]),
             "add_event" | "propose_event" => (
                 json!({"title":{"type":"string"},"description":{"type":"string"},"location":{"type":"string"},
@@ -173,7 +210,8 @@ fn tools() -> Vec<Value> {
             "add_todo" | "propose_todo" => (
                 json!({"title":{"type":"string"},"notes":{"type":"string"},"due_date":{"type":"string","format":"date"},
                   "due_at_ms":{"type":"integer"},"parent_id":{"type":"string"},"list_slug":{"type":"string"},
-                  "scheduled_event_id":{"type":"string"},"source_ref":{"type":"string"},"external_id":{"type":"string"},
+                  "scheduled_event_id":{"type":"string"},"goal_id":{"type":"string"},"tracked_item_id":{"type":"string"},
+                  "source_ref":{"type":"string"},"external_id":{"type":"string"},
                   "priority":{"type":"integer","minimum":0,"maximum":3}}),
                 vec!["title"],
             ),
@@ -185,6 +223,61 @@ fn tools() -> Vec<Value> {
                   "action":{"enum":actions},"patch":{"type":"object"},"note":{"type":"string"}}),
                  vec!["id","version","action"])
             }
+            "goals" => (
+                json!({"status":{"type":"string"},"horizon":{"type":"string"},"category":{"type":"string"},
+                  "source":{"type":"string"},"external_id":{"type":"string"}}),
+                vec![],
+            ),
+            "get_goal" => (json!({"id":{"type":"string"}}), vec!["id"]),
+            "add_goal" => (
+                json!({"id":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},
+                  "category":{"type":"string"},"horizon":{"enum":["short","quarter","semester","year","long_term"]},
+                  "target_date":{"type":"string","format":"date"},
+                  "milestones":{"type":"array","items":{"type":"object"}},
+                  "progress_pct":{"type":"integer","minimum":0,"maximum":100},
+                  "priority":{"type":"integer","minimum":0,"maximum":3},
+                  "source_ref":{"type":"string"},"external_id":{"type":"string"}}),
+                vec!["title"],
+            ),
+            "goal_action" => (
+                json!({"id":{"type":"string"},"version":{"type":"integer","minimum":1},
+                  "action":{"enum":["edit","complete","pause","reopen","resume","archive","toggle_milestone"]},
+                  "milestone_id":{"type":"string"},"patch":{"type":"object"},"note":{"type":"string"},"reason":{"type":"string"}}),
+                vec!["id","version","action"],
+            ),
+            "tracking" => (
+                json!({"status":{"type":"string"},"goal_id":{"type":"string"},"q":{"type":"string"},
+                  "source":{"type":"string"},"external_id":{"type":"string"}}),
+                vec![],
+            ),
+            "get_tracking" => (
+                json!({"id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string"}}),
+                vec!["id"],
+            ),
+            "add_tracking" => (
+                json!({"id":{"type":"string"},"title":{"type":"string"},"background":{"type":"string"},
+                  "current_state":{"type":"string"},"initial_description":{"type":"string"},
+                  "effective_at_ms":{"type":"integer"},"goal_id":{"type":"string"},
+                  "event_id":{"type":"string"},"todo_id":{"type":"string"},
+                  "refs":{"type":"array","items":{"type":"string"}},
+                  "priority":{"type":"integer","minimum":0,"maximum":3},
+                  "source_kind":{"type":"string"},"source_event_id":{"type":"string"},
+                  "source_ref":{"type":"string"},"external_id":{"type":"string"}}),
+                vec!["title"],
+            ),
+            "append_tracking_update" => (
+                json!({"item_id":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},
+                  "current_state":{"type":"string"},"description":{"type":"string"},
+                  "effective_at_ms":{"type":"integer"},"source_kind":{"type":"string"},
+                  "source_event_id":{"type":"string"},"source_ref":{"type":"string"},"notified":{"type":"boolean"}}),
+                vec!["item_id","current_state"],
+            ),
+            "tracking_action" => (
+                json!({"id":{"type":"string"},"version":{"type":"integer","minimum":1},
+                  "action":{"enum":["edit","complete","close","pause","reopen","resume","cancel"]},
+                  "patch":{"type":"object"},"note":{"type":"string"},"reason":{"type":"string"}}),
+                vec!["id","version","action"],
+            ),
             _ => unreachable!(),
         };
         json!({"name":name, "description":description,
@@ -198,6 +291,41 @@ struct ActionArguments {
     action: String,
     #[serde(flatten)]
     request: Action,
+}
+
+#[derive(Deserialize)]
+struct IdArg {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct TrackingDetailArgs {
+    id: String,
+    #[serde(flatten)]
+    query: DetailQuery,
+}
+
+#[derive(Deserialize)]
+struct GoalActionArgs {
+    id: String,
+    action: String,
+    #[serde(flatten)]
+    request: GoalAction,
+}
+
+#[derive(Deserialize)]
+struct TrackingActionArgs {
+    id: String,
+    action: String,
+    #[serde(flatten)]
+    request: TrackingAction,
+}
+
+#[derive(Deserialize)]
+struct AppendUpdateArgs {
+    item_id: String,
+    #[serde(flatten)]
+    update: NewTrackedUpdate,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
@@ -280,6 +408,63 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
                         )?)
                     } else {
                         encode(todos::action(db, &id, &action, request)?)
+                    }
+                }
+                "goals" => db.read(|conn| Ok(json!({"goals": goals::list(conn, &decode(args)?)?}))),
+                "get_goal" => {
+                    let IdArg { id } = decode(args)?;
+                    db.read(|conn| encode(goals::detail(conn, &id)?))
+                }
+                "add_goal" => encode(goals::create(db, decode(args)?, actor)?),
+                "goal_action" => {
+                    let GoalActionArgs {
+                        id,
+                        action,
+                        request,
+                    } = decode(args)?;
+                    if action == "edit" {
+                        encode(goals::edit(
+                            db,
+                            &id,
+                            Edit {
+                                version: request.version,
+                                fields: request.patch,
+                            },
+                        )?)
+                    } else {
+                        encode(goals::action(db, &id, &action, request)?)
+                    }
+                }
+                "tracking" => {
+                    db.read(|conn| Ok(json!({"items": tracking::list(conn, &decode(args)?)?})))
+                }
+                "get_tracking" => {
+                    let TrackingDetailArgs { id, query } = decode(args)?;
+                    db.read(|conn| encode(tracking::detail(conn, &id, query)?))
+                }
+                "add_tracking" => encode(tracking::create(db, decode(args)?, actor)?),
+                "append_tracking_update" => {
+                    let AppendUpdateArgs { item_id, update } = decode(args)?;
+                    let (item, upd, created) = tracking::append_update(db, &item_id, update)?;
+                    Ok(json!({"item": item, "update": upd, "deduplicated": !created}))
+                }
+                "tracking_action" => {
+                    let TrackingActionArgs {
+                        id,
+                        action,
+                        request,
+                    } = decode(args)?;
+                    if action == "edit" {
+                        encode(tracking::edit(
+                            db,
+                            &id,
+                            Edit {
+                                version: request.version,
+                                fields: request.patch,
+                            },
+                        )?)
+                    } else {
+                        encode(tracking::action(db, &id, &action, request)?)
                     }
                 }
                 _ => Err(Error::NotFound("tool")),

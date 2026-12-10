@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { getState, useCal } from "../store";
-import { cancelEvent, closeEditor, deleteTodo, submitEditor } from "../actions";
+import { cancelEvent, closeEditor, deleteTodo, submitEditor, transitionGoal, transitionTracking } from "../actions";
 import { requestKey } from "../api";
 import { addDays, getZone, instant, localParts } from "../time";
-import type { CalEvent, Category, EditorState, Todo } from "../types";
-import { CATEGORIES } from "./categories";
+import type { CalEvent, Category, EditorState, Goal, Horizon, Todo, TrackedItem } from "../types";
+import { CATEGORIES, HORIZONS, PRIORITIES } from "./categories";
 import { Close, Trash } from "./Icons";
 
 interface EventForm {
@@ -13,7 +13,37 @@ interface EventForm {
   startDate: string; startTime: string; endDate: string; endTime: string;
   location: string; notes: string;
 }
-interface TodoForm { title: string; dueDate: string; dueTime: string; notes: string }
+interface TodoForm {
+  title: string;
+  dueDate: string;
+  dueTime: string;
+  listSlug: string;
+  parentId: string;
+  goalId: string;
+  trackedItemId: string;
+  priority: number;
+  notes: string;
+}
+interface GoalForm {
+  title: string;
+  category: Category;
+  horizon: Horizon;
+  targetDate: string;
+  priority: number;
+  progressMode: "auto" | "manual";
+  progressPct: number;
+  summary: string;
+}
+interface TrackingForm {
+  title: string;
+  currentState: string;
+  background: string;
+  priority: number;
+  goalId: string;
+  eventId: string;
+  todoId: string;
+  refsText: string;
+}
 
 const stamp = (date: string, time: string) => Date.parse(`${date}T${time || "00:00"}:00Z`);
 
@@ -46,7 +76,40 @@ function initialTodo(editor: Extract<EditorState, { kind: "todo" }>): TodoForm {
     title: item?.title ?? "",
     dueDate: due?.date ?? item?.due_date ?? draft?.due_date ?? "",
     dueTime: due?.time ?? "",
+    listSlug: item?.list_slug ?? draft?.list_slug ?? "inbox",
+    parentId: item?.parent_id ?? draft?.parent_id ?? "",
+    goalId: item?.goal_id ?? draft?.goal_id ?? "",
+    trackedItemId: item?.tracked_item_id ?? draft?.tracked_item_id ?? "",
+    priority: item?.priority ?? draft?.priority ?? 2,
     notes: item?.notes ?? "",
+  };
+}
+
+function initialGoal(editor: Extract<EditorState, { kind: "goal" }>): GoalForm {
+  const { item, draft } = editor;
+  return {
+    title: item?.title ?? "",
+    category: (item?.category ?? draft?.category ?? "general") as Category,
+    horizon: (item?.horizon ?? draft?.horizon ?? "quarter") as Horizon,
+    targetDate: item?.target_date ?? draft?.target_date ?? "",
+    priority: item?.priority ?? 2,
+    progressMode: item?.progress_pct != null ? "manual" : "auto",
+    progressPct: item?.progress_pct ?? item?.stats.computed_progress_pct ?? 0,
+    summary: item?.summary ?? "",
+  };
+}
+
+function initialTracking(editor: Extract<EditorState, { kind: "tracking" }>): TrackingForm {
+  const { item, draft } = editor;
+  return {
+    title: item?.title ?? "",
+    currentState: item?.current_state ?? "",
+    background: item?.background ?? "",
+    priority: item?.priority ?? 2,
+    goalId: item?.goal_id ?? draft?.goal_id ?? "",
+    eventId: item?.event_id ?? draft?.event_id ?? "",
+    todoId: item?.todo_id ?? draft?.todo_id ?? "",
+    refsText: item?.refs.join("\n") ?? "",
   };
 }
 
@@ -63,7 +126,6 @@ function eventBody(form: EventForm, item: CalEvent | null, zone: string) {
     Object.assign(body, { start_date: form.startDate, end_date: form.endDate, start_at_ms: null, end_at_ms: null });
   } else {
     const was = item && !item.all_day ? { s: localParts(item.start_at_ms, zone), e: localParts(item.end_at_ms, zone) } : null;
-    // Keep the original instant when the wall time is untouched (avoids DST ambiguity errors).
     const startMs = was && was.s.date === form.startDate && was.s.time === form.startTime ? item!.start_at_ms : instant(form.startDate, form.startTime, zone);
     const endMs = was && was.e.date === form.endDate && was.e.time === form.endTime ? item!.end_at_ms : instant(form.endDate, form.endTime, zone);
     const span = !item || item.event_kind === "span";
@@ -77,7 +139,16 @@ function todoBody(form: TodoForm, item: Todo | null) {
   const title = form.title.trim();
   if (!title) throw new Error("请输入标题。");
   if (form.dueTime && !form.dueDate) throw new Error("选择截止时间时也要填写截止日期。");
-  const body: Record<string, unknown> = { title, notes: form.notes };
+  const listSlug = form.listSlug.trim() || "inbox";
+  const body: Record<string, unknown> = {
+    title,
+    notes: form.notes,
+    list_slug: listSlug,
+    parent_id: form.parentId || null,
+    goal_id: form.goalId || null,
+    tracked_item_id: form.trackedItemId || null,
+    priority: form.priority,
+  };
   if (item) body.version = item.version;
   if (form.dueDate && form.dueTime) {
     const was = item?.due_at_ms != null ? localParts(item.due_at_ms) : null;
@@ -90,11 +161,57 @@ function todoBody(form: TodoForm, item: Todo | null) {
   return body;
 }
 
+function goalBody(form: GoalForm, item: Goal | null) {
+  const title = form.title.trim();
+  if (!title) throw new Error("请输入目标标题。");
+  const body: Record<string, unknown> = {
+    title,
+    category: form.category,
+    horizon: form.horizon,
+    target_date: form.targetDate || null,
+    priority: form.priority,
+    progress_pct: form.progressMode === "manual" ? Math.max(0, Math.min(100, Math.round(form.progressPct))) : null,
+    summary: form.summary,
+  };
+  if (item) body.version = item.version;
+  return body;
+}
+
+function trackingBody(form: TrackingForm, item: TrackedItem | null) {
+  const title = form.title.trim();
+  if (!title) throw new Error("请输入跟踪事项标题。");
+  const refs = form.refsText
+    .split(/\r?\n|,/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const body: Record<string, unknown> = {
+    title,
+    background: form.background,
+    priority: form.priority,
+    goal_id: form.goalId || null,
+    event_id: form.eventId || null,
+    todo_id: form.todoId || null,
+    refs,
+  };
+  if (item) {
+    body.version = item.version;
+  } else if (form.currentState.trim()) {
+    body.current_state = form.currentState.trim();
+  }
+  return body;
+}
+
 function EditorBody({ editor }: { editor: EditorState }) {
-  const isEvent = editor.kind === "event";
+  const goals = useCal((s) => s.goals);
+  const todos = useCal((s) => s.todos);
+  const trackedItems = useCal((s) => s.trackedItems);
+  const events = useCal((s) => s.events);
+
   const initial = useMemo(() => (editor.kind === "event" ? initialEvent(editor) : null), [editor]);
   const [ev, setEv] = useState<EventForm | null>(initial?.form ?? null);
   const [todo, setTodo] = useState<TodoForm | null>(editor.kind === "todo" ? initialTodo(editor) : null);
+  const [goal, setGoal] = useState<GoalForm | null>(editor.kind === "goal" ? initialGoal(editor) : null);
+  const [trk, setTrk] = useState<TrackingForm | null>(editor.kind === "tracking" ? initialTracking(editor) : null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const keyRef = useRef<{ body: string; key: string } | null>(null);
@@ -104,11 +221,40 @@ function EditorBody({ editor }: { editor: EditorState }) {
 
   const item = editor.item;
   const confirming = editor.kind === "event" && editor.confirm;
-  const heading = isEvent
-    ? confirming ? "修改并确认" : item ? (item as CalEvent).rrule ? "编辑重复日程" : "编辑日程" : "新建日程"
-    : item ? "编辑待办" : "新建待办";
+  const heading =
+    editor.kind === "event"
+      ? confirming ? "修改并确认" : item ? (item as CalEvent).rrule ? "编辑重复日程" : "编辑日程" : "新建日程"
+      : editor.kind === "todo"
+      ? item ? "编辑待办" : "新建待办"
+      : editor.kind === "goal"
+      ? item ? "编辑目标" : "设定新目标"
+      : item ? "编辑跟踪事项" : "建立跟踪事项";
 
-  /** Moving the start drags the end along, keeping the duration. */
+  const hasSubtasks = useMemo(
+    () => Boolean(editor.kind === "todo" && item && todos.some((t) => t.parent_id === item.id)),
+    [editor.kind, item, todos],
+  );
+
+  const topLevelTodos = useMemo(() => {
+    const curList = todo?.listSlug.trim() || "inbox";
+    return todos.filter(
+      (t) =>
+        !t.parent_id &&
+        t.id !== item?.id &&
+        t.list_slug === curList &&
+        (t.status === "todo" || t.id === todo?.parentId),
+    );
+  }, [todos, todo?.listSlug, todo?.parentId, item?.id]);
+
+  const uniqueEvents = useMemo(() => {
+    const seen = new Set<string>();
+    return events.filter((e) => {
+      if (seen.has(e.id)) return false;
+      seen.add(e.id);
+      return true;
+    });
+  }, [events]);
+
   const setStart = (patch: Partial<EventForm>) => setEv((form) => {
     if (!form) return form;
     const next = { ...form, ...patch };
@@ -129,7 +275,14 @@ function EditorBody({ editor }: { editor: EditorState }) {
     setError("");
     let body: Record<string, unknown>;
     try {
-      body = isEvent ? eventBody(ev!, item as CalEvent | null, initial!.zone) : todoBody(todo!, item as Todo | null);
+      body =
+        editor.kind === "event"
+          ? eventBody(ev!, item as CalEvent | null, initial!.zone)
+          : editor.kind === "todo"
+          ? todoBody(todo!, item as Todo | null)
+          : editor.kind === "goal"
+          ? goalBody(goal!, item as Goal | null)
+          : trackingBody(trk!, item as TrackedItem | null);
     } catch (err) {
       setError((err as Error).message);
       return;
@@ -140,6 +293,16 @@ function EditorBody({ editor }: { editor: EditorState }) {
     const message = await submitEditor(body, keyRef.current.key);
     setBusy(false);
     if (message) setError(message);
+  };
+
+  const titleValue =
+    editor.kind === "event" ? ev!.title : editor.kind === "todo" ? todo!.title : editor.kind === "goal" ? goal!.title : trk!.title;
+
+  const setTitle = (val: string) => {
+    if (editor.kind === "event") setEv({ ...ev!, title: val });
+    else if (editor.kind === "todo") setTodo({ ...todo!, title: val });
+    else if (editor.kind === "goal") setGoal({ ...goal!, title: val });
+    else setTrk({ ...trk!, title: val });
   };
 
   return (
@@ -159,12 +322,21 @@ function EditorBody({ editor }: { editor: EditorState }) {
         <input
           ref={titleRef}
           className="title-input"
-          placeholder={isEvent ? "日程标题" : "要做什么？"}
-          value={isEvent ? ev!.title : todo!.title}
-          onChange={(e) => isEvent ? setEv({ ...ev!, title: e.target.value }) : setTodo({ ...todo!, title: e.target.value })}
+          placeholder={
+            editor.kind === "event"
+              ? "日程标题"
+              : editor.kind === "todo"
+              ? "要做什么？"
+              : editor.kind === "goal"
+              ? "想要达成什么目标？"
+              : "要持续跟进什么事项？"
+          }
+          value={titleValue}
+          onChange={(e) => setTitle(e.target.value)}
           aria-label="标题"
         />
-        {isEvent && ev && (
+
+        {editor.kind === "event" && ev && (
           <>
             <div className="chips" role="radiogroup" aria-label="分类">
               {CATEGORIES.map((c) => (
@@ -217,7 +389,8 @@ function EditorBody({ editor }: { editor: EditorState }) {
             <p className="editor-meta">{(item as CalEvent | null)?.rrule ? "修改会应用到整个系列 · " : ""}{initial!.zone}</p>
           </>
         )}
-        {!isEvent && todo && (
+
+        {editor.kind === "todo" && todo && (
           <>
             <div className="field-row">
               <label className="field">
@@ -229,9 +402,269 @@ function EditorBody({ editor }: { editor: EditorState }) {
                 <input type="time" value={todo.dueTime} onChange={(e) => setTodo({ ...todo, dueTime: e.target.value })} />
               </label>
             </div>
+            <div className="field-row">
+              <label className="field">
+                <span>优先级</span>
+                <select
+                  value={todo.priority}
+                  onChange={(e) => setTodo({ ...todo, priority: Number(e.target.value) })}
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>列表分组</span>
+                <input
+                  value={todo.listSlug}
+                  disabled={hasSubtasks}
+                  title={hasSubtasks ? "包含子任务的待办需保持在当前列表顶级" : undefined}
+                  onChange={(e) => {
+                    const nextSlug = e.target.value;
+                    const normalized = nextSlug.trim() || "inbox";
+                    const curParent = todo.parentId ? todos.find((p) => p.id === todo.parentId) : undefined;
+                    setTodo({
+                      ...todo,
+                      listSlug: nextSlug,
+                      parentId: curParent && curParent.list_slug === normalized ? todo.parentId : "",
+                    });
+                  }}
+                  placeholder="inbox"
+                />
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field">
+                <span>关联目标</span>
+                <select
+                  value={todo.goalId}
+                  onChange={(e) => setTodo({ ...todo, goalId: e.target.value })}
+                >
+                  <option value="">不关联目标</option>
+                  {goals
+                    .filter((g) => g.status !== "archived" || g.id === todo.goalId)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>{g.title}</option>
+                    ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>关联跟踪事项</span>
+                <select
+                  value={todo.trackedItemId}
+                  onChange={(e) => setTodo({ ...todo, trackedItemId: e.target.value })}
+                >
+                  <option value="">不关联跟踪</option>
+                  {trackedItems
+                    .filter((t) => t.status !== "cancelled" || t.id === todo.trackedItemId)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>{t.title}</option>
+                    ))}
+                </select>
+              </label>
+            </div>
+            {!hasSubtasks && (topLevelTodos.length > 0 || Boolean(todo.parentId)) && (
+              <label className="field">
+                <span>父级待办（作为子任务）</span>
+                <select
+                  value={todo.parentId}
+                  onChange={(e) => setTodo({ ...todo, parentId: e.target.value })}
+                >
+                  <option value="">顶级待办</option>
+                  {todo.parentId && !topLevelTodos.some((p) => p.id === todo.parentId) && (
+                    <option value={todo.parentId}>当前父级待办 ({todo.parentId})</option>
+                  )}
+                  {topLevelTodos.map((p) => (
+                    <option key={p.id} value={p.id}>{p.title}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="field">
               <span>备注</span>
               <textarea rows={3} value={todo.notes} onChange={(e) => setTodo({ ...todo, notes: e.target.value })} placeholder="添加备注" />
+            </label>
+          </>
+        )}
+
+        {editor.kind === "goal" && goal && (
+          <>
+            <div className="chips" role="radiogroup" aria-label="目标分类">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={goal.category === c.value}
+                  className="chip"
+                  data-category={c.value}
+                  onClick={() => setGoal({ ...goal, category: c.value })}
+                >
+                  <i />{c.label}
+                </button>
+              ))}
+            </div>
+            <div className="field-row">
+              <label className="field">
+                <span>时间周期维度</span>
+                <select
+                  value={goal.horizon}
+                  onChange={(e) => setGoal({ ...goal, horizon: e.target.value as Horizon })}
+                >
+                  {HORIZONS.map((h) => (
+                    <option key={h.value} value={h.value}>{h.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>目标达成日期（可选）</span>
+                <input
+                  type="date"
+                  value={goal.targetDate}
+                  onChange={(e) => setGoal({ ...goal, targetDate: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field">
+                <span>优先级</span>
+                <select
+                  value={goal.priority}
+                  onChange={(e) => setGoal({ ...goal, priority: Number(e.target.value) })}
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>进度计算方式</span>
+                <select
+                  value={goal.progressMode}
+                  onChange={(e) =>
+                    setGoal({ ...goal, progressMode: e.target.value as "auto" | "manual" })
+                  }
+                >
+                  <option value="auto">按里程碑 / 待办 / 跟踪自动汇总</option>
+                  <option value="manual">手动指定百分比</option>
+                </select>
+              </label>
+            </div>
+            {goal.progressMode === "manual" && (
+              <label className="field">
+                <span>当前手动进度：{goal.progressPct}%</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={goal.progressPct}
+                  onChange={(e) => setGoal({ ...goal, progressPct: Number(e.target.value) })}
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>愿景说明与验收标准</span>
+              <textarea
+                rows={4}
+                value={goal.summary}
+                onChange={(e) => setGoal({ ...goal, summary: e.target.value })}
+                placeholder="为什么做、达成时应看到什么结果…"
+              />
+            </label>
+          </>
+        )}
+
+        {editor.kind === "tracking" && trk && (
+          <>
+            {!item && (
+              <label className="field">
+                <span>初始状态结论</span>
+                <input
+                  value={trk.currentState}
+                  onChange={(e) => setTrk({ ...trk, currentState: e.target.value })}
+                  placeholder="默认：已建项，等待后续进展"
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>背景上下文与关注焦点</span>
+              <textarea
+                rows={3}
+                value={trk.background}
+                onChange={(e) => setTrk({ ...trk, background: e.target.value })}
+                placeholder="说明该事项涉及的群组、关键规则或尚未闭环的疑问…"
+              />
+            </label>
+            <div className="field-row">
+              <label className="field">
+                <span>归属目标</span>
+                <select
+                  value={trk.goalId}
+                  onChange={(e) => setTrk({ ...trk, goalId: e.target.value })}
+                >
+                  <option value="">不归属特定目标</option>
+                  {goals
+                    .filter((g) => g.status !== "archived" || g.id === trk.goalId)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>{g.title}</option>
+                    ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>优先级</span>
+                <select
+                  value={trk.priority}
+                  onChange={(e) => setTrk({ ...trk, priority: Number(e.target.value) })}
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field">
+                <span>关联当前窗口日程（可选）</span>
+                <select
+                  value={trk.eventId}
+                  onChange={(e) => setTrk({ ...trk, eventId: e.target.value })}
+                >
+                  <option value="">无关联日程</option>
+                  {trk.eventId && !uniqueEvents.some((e) => e.id === trk.eventId) && (
+                    <option value={trk.eventId}>已关联日程 ({trk.eventId})</option>
+                  )}
+                  {uniqueEvents.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.start.date} · {e.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>关联主待办（可选）</span>
+                <select
+                  value={trk.todoId}
+                  onChange={(e) => setTrk({ ...trk, todoId: e.target.value })}
+                >
+                  <option value="">无关联主待办</option>
+                  {trk.todoId && !todos.some((t) => t.id === trk.todoId) && (
+                    <option value={trk.todoId}>已关联待办 ({trk.todoId})</option>
+                  )}
+                  {todos.map((t) => (
+                    <option key={t.id} value={t.id}>{t.title}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span>参考链接或路径（每行一条，可选）</span>
+              <textarea
+                rows={2}
+                value={trk.refsText}
+                onChange={(e) => setTrk({ ...trk, refsText: e.target.value })}
+                placeholder="如 GOAL.md、记忆页或通知链接"
+              />
             </label>
           </>
         )}
@@ -245,11 +678,37 @@ function EditorBody({ editor }: { editor: EditorState }) {
           )}
         </AnimatePresence>
         <div className="editor-actions">
-          {isEvent && item && !confirming && (
+          {editor.kind === "event" && item && !confirming && (
             <button type="button" className="btn danger-ghost" disabled={busy} onClick={() => cancelEvent(item as CalEvent)}><Trash />删除</button>
           )}
-          {!isEvent && item && (
+          {editor.kind === "todo" && item && (
             <button type="button" className="btn danger-ghost" disabled={busy} onClick={() => deleteTodo(item as Todo)}><Trash />删除</button>
+          )}
+          {editor.kind === "goal" && item && (
+            <button
+              type="button"
+              className="btn danger-ghost"
+              disabled={busy}
+              onClick={() => {
+                closeEditor();
+                void transitionGoal(item as Goal, "archive");
+              }}
+            >
+              <Trash />归档
+            </button>
+          )}
+          {editor.kind === "tracking" && item && (
+            <button
+              type="button"
+              className="btn danger-ghost"
+              disabled={busy}
+              onClick={() => {
+                closeEditor();
+                void transitionTracking(item as TrackedItem, "cancel");
+              }}
+            >
+              <Trash />移除
+            </button>
           )}
           <span className="kbd-hint">⌘ ↵ 保存</span>
           <button type="button" className="btn ghost" onClick={closeEditor}>取消</button>

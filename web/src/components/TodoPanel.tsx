@@ -1,11 +1,24 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCal, setState } from "../store";
-import { actOnProposal, deleteTodo, openTodoEditor, quickAddTodo, toggleTodo } from "../actions";
-import { dueDay, dueLabel, today } from "../time";
-import type { Todo } from "../types";
+import {
+  actOnProposal,
+  deleteTodo,
+  inspectGoal,
+  inspectTracking,
+  openTodoEditor,
+  quickAddGoal,
+  quickAddTodo,
+  quickAddTracking,
+  setSidebarTab,
+  setSurface,
+  toggleTodo,
+} from "../actions";
+import { dayLabel, dueDay, dueLabel, localParts, relativeDay, today } from "../time";
+import type { Goal, SidebarTab, Todo, TrackedItem } from "../types";
+import { HORIZON_LABEL } from "./categories";
 import { Checkbox } from "./Checkbox";
-import { Check, Close, Trash } from "./Icons";
+import { ArrowUpRight, Check, Close, Plus, Target, Timeline, Trash } from "./Icons";
 
 const rowMotion = {
   layout: "position" as const,
@@ -15,15 +28,34 @@ const rowMotion = {
   transition: { type: "spring" as const, stiffness: 500, damping: 40 },
 };
 
-export function TodoRow({ todo, overdue }: { todo: Todo; overdue?: boolean }) {
+export function TodoRow({
+  todo,
+  childrenTodos,
+  goalMap,
+  trackingMap,
+  overdue,
+  isSubtask,
+}: {
+  todo: Todo;
+  childrenTodos?: Todo[];
+  goalMap?: Map<string, Goal>;
+  trackingMap?: Map<string, TrackedItem>;
+  overdue?: boolean;
+  isSubtask?: boolean;
+}) {
   const done = todo.status === "done";
   const detail = dueLabel(todo);
+  const subs = childrenTodos ?? [];
+  const subsDone = subs.filter((s) => s.status === "done").length;
+  const linkedGoal = todo.goal_id ? goalMap?.get(todo.goal_id) : undefined;
+  const linkedTrack = todo.tracked_item_id ? trackingMap?.get(todo.tracked_item_id) : undefined;
+
   return (
-    <motion.li {...rowMotion} className="todo-item">
-      {/* Native HTML5 drag lives on a plain element: Motion's onDragStart is its own gesture API. */}
+    <motion.li {...rowMotion} className={isSubtask ? "todo-item subtask-item" : "todo-item"}>
       <div
         className="todo-row"
         data-done={done}
+        data-subtask={isSubtask || undefined}
         draggable={!done}
         title={done ? undefined : "拖到日历上排期"}
         onDragStart={(event) => {
@@ -33,15 +65,103 @@ export function TodoRow({ todo, overdue }: { todo: Todo; overdue?: boolean }) {
         }}
         onDragEnd={() => setState({ draggingTodo: null })}
       >
-        <Checkbox checked={done} onChange={() => toggleTodo(todo)} label={done ? `重新打开 ${todo.title}` : `完成 ${todo.title}`} />
-        <button type="button" className="todo-main" onClick={() => openTodoEditor(todo)}>
-          <span className="todo-title">{todo.title}</span>
-          {detail && <span className="todo-due" data-overdue={overdue && !done}>{detail}</span>}
-        </button>
-        <button type="button" className="row-delete" aria-label={`删除 ${todo.title}`} title="删除" onClick={() => deleteTodo(todo)}>
-          <Trash />
-        </button>
+        <Checkbox
+          checked={done}
+          onChange={() => toggleTodo(todo)}
+          label={done ? `重新打开 ${todo.title}` : `完成 ${todo.title}`}
+        />
+        <div className="todo-main-wrap">
+          <button type="button" className="todo-main" onClick={() => openTodoEditor(todo)}>
+            <span className="todo-title-line">
+              {todo.priority >= 3 && !done && <span className="prio-badge urgent">紧急</span>}
+              {todo.priority === 0 && !done && <span className="prio-badge low">低</span>}
+              <span className="todo-title">{todo.title}</span>
+              {subs.length > 0 && (
+                <span className="subtask-count">{subsDone}/{subs.length}</span>
+              )}
+            </span>
+            {(detail || (todo.list_slug && todo.list_slug !== "inbox")) && (
+              <span className="todo-due" data-overdue={overdue && !done}>
+                {detail}
+                {detail && todo.list_slug && todo.list_slug !== "inbox" ? " · " : ""}
+                {todo.list_slug && todo.list_slug !== "inbox" ? `#${todo.list_slug}` : ""}
+              </span>
+            )}
+          </button>
+          {(linkedGoal || linkedTrack) && (
+            <div className="todo-links">
+              {linkedGoal && (
+                <button
+                  type="button"
+                  className="entity-pill goal"
+                  data-category={linkedGoal.category}
+                  onClick={() => inspectGoal(linkedGoal.id)}
+                  title={`查看关联目标：${linkedGoal.title}`}
+                >
+                  <Target />
+                  <span>{linkedGoal.title}</span>
+                </button>
+              )}
+              {linkedTrack && (
+                <button
+                  type="button"
+                  className="entity-pill tracking"
+                  onClick={() => inspectTracking(linkedTrack.id)}
+                  title={`查看关联跟踪：${linkedTrack.title}`}
+                >
+                  <Timeline />
+                  <span>{linkedTrack.title}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="row-hover-actions">
+          {!isSubtask && !done && (
+            <button
+              type="button"
+              className="row-subadd"
+              aria-label={`为 ${todo.title} 添加子任务`}
+              title="添加子任务"
+              onClick={() =>
+                openTodoEditor(null, {
+                  parent_id: todo.id,
+                  list_slug: todo.list_slug,
+                  goal_id: todo.goal_id ?? null,
+                  tracked_item_id: todo.tracked_item_id ?? null,
+                })
+              }
+            >
+              <Plus />
+            </button>
+          )}
+          <button
+            type="button"
+            className="row-delete"
+            aria-label={`删除 ${todo.title}`}
+            title="删除"
+            onClick={() => deleteTodo(todo)}
+          >
+            <Trash />
+          </button>
+        </div>
       </div>
+      {subs.length > 0 && (
+        <ul className="subtask-list">
+          <AnimatePresence initial={false}>
+            {subs.map((sub) => (
+              <TodoRow
+                key={sub.id}
+                todo={sub}
+                goalMap={goalMap}
+                trackingMap={trackingMap}
+                overdue={Boolean(dueDay(sub) && dueDay(sub)! < today())}
+                isSubtask
+              />
+            ))}
+          </AnimatePresence>
+        </ul>
+      )}
     </motion.li>
   );
 }
@@ -73,43 +193,88 @@ function Group({ title, count, tone, children }: { title: string; count: number;
   );
 }
 
-export function TodoPanel() {
+function TodosSidebarContent() {
   const todos = useCal((s) => s.todos);
+  const goals = useCal((s) => s.goals);
+  const trackedItems = useCal((s) => s.trackedItems);
   const proposals = useCal((s) => s.todoProposals);
   const ready = useCal((s) => s.ready);
   const [title, setTitle] = useState("");
+  const [listFilter, setListFilter] = useState<string>("all");
   const [busy, setBusy] = useState(false);
   const [showDone, setShowDone] = useState(false);
 
-  const groups = useMemo(() => {
-    const now = today();
-    const open = todos.filter((t) => t.status === "todo");
-    const byDue = (a: Todo, b: Todo) =>
-      (a.due_at_ms ?? Date.parse(`${a.due_date}T23:59:00Z`)) - (b.due_at_ms ?? Date.parse(`${b.due_date}T23:59:00Z`));
-    return {
-      overdue: open.filter((t) => { const d = dueDay(t); return d && d < now; }).sort(byDue),
-      today: open.filter((t) => dueDay(t) === now).sort(byDue),
-      later: open.filter((t) => { const d = dueDay(t); return d && d > now; }).sort(byDue),
-      anytime: open.filter((t) => !dueDay(t)).sort((a, b) => a.created_at_ms - b.created_at_ms),
-      done: todos.filter((t) => t.status === "done").sort((a, b) => (b.completed_at_ms ?? 0) - (a.completed_at_ms ?? 0)).slice(0, 30),
-    };
+  const goalMap = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
+  const trackingMap = useMemo(() => new Map(trackedItems.map((t) => [t.id, t])), [trackedItems]);
+
+  const lists = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const t of todos) if (t.list_slug) slugs.add(t.list_slug);
+    return Array.from(slugs).sort((a, b) => (a === "inbox" ? -1 : b === "inbox" ? 1 : a.localeCompare(b)));
   }, [todos]);
+
+  const { groups, childMap } = useMemo(() => {
+    const filtered = listFilter === "all" ? todos : todos.filter((t) => t.list_slug === listFilter);
+    const byId = new Set(filtered.map((t) => t.id));
+    const children = new Map<string, Todo[]>();
+    const roots: Todo[] = [];
+    for (const t of filtered) {
+      if (t.parent_id && byId.has(t.parent_id)) {
+        const arr = children.get(t.parent_id);
+        if (arr) arr.push(t);
+        else children.set(t.parent_id, [t]);
+      } else {
+        roots.push(t);
+      }
+    }
+    const now = today();
+    const open = roots.filter((t) => t.status === "todo");
+    const byDue = (a: Todo, b: Todo) =>
+      (a.due_at_ms ?? Date.parse(`${a.due_date}T23:59:00Z`)) -
+      (b.due_at_ms ?? Date.parse(`${b.due_date}T23:59:00Z`)) ||
+      b.priority - a.priority;
+    return {
+      childMap: children,
+      groups: {
+        overdue: open.filter((t) => { const d = dueDay(t); return d && d < now; }).sort(byDue),
+        today: open.filter((t) => dueDay(t) === now).sort(byDue),
+        later: open.filter((t) => { const d = dueDay(t); return d && d > now; }).sort(byDue),
+        anytime: open.filter((t) => !dueDay(t)).sort((a, b) => b.priority - a.priority || a.created_at_ms - b.created_at_ms),
+        done: roots.filter((t) => t.status === "done").sort((a, b) => (b.completed_at_ms ?? 0) - (a.completed_at_ms ?? 0)).slice(0, 30),
+      },
+    };
+  }, [todos, listFilter]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!title.trim() || busy) return;
     setBusy(true);
-    if (await quickAddTodo(title)) setTitle("");
+    const slug = listFilter !== "all" ? listFilter : undefined;
+    if (await quickAddTodo(title, slug ? { list_slug: slug } : undefined)) setTitle("");
     setBusy(false);
   };
 
-  const empty = ready && !proposals.length && !groups.overdue.length && !groups.today.length && !groups.later.length && !groups.anytime.length;
+  const empty =
+    ready &&
+    !proposals.length &&
+    !groups.overdue.length &&
+    !groups.today.length &&
+    !groups.later.length &&
+    !groups.anytime.length;
+
+  const renderRow = (todo: Todo, overdue?: boolean) => (
+    <TodoRow
+      key={todo.id}
+      todo={todo}
+      childrenTodos={childMap.get(todo.id)}
+      goalMap={goalMap}
+      trackingMap={trackingMap}
+      overdue={overdue}
+    />
+  );
 
   return (
-    <section className="todo-panel" aria-label="待办">
-      <header className="panel-head">
-        <h2>待办</h2>
-      </header>
+    <>
       <form className="quick-add" onSubmit={submit}>
         <span className="quick-ring" aria-hidden="true" />
         <input
@@ -121,6 +286,29 @@ export function TodoPanel() {
           autoComplete="off"
         />
       </form>
+      {lists.length > 1 && (
+        <div className="list-pills" role="tablist" aria-label="待办列表筛选">
+          <button
+            type="button"
+            className="mini-pill"
+            aria-selected={listFilter === "all"}
+            onClick={() => setListFilter("all")}
+          >
+            全部
+          </button>
+          {lists.map((slug) => (
+            <button
+              key={slug}
+              type="button"
+              className="mini-pill"
+              aria-selected={listFilter === slug}
+              onClick={() => setListFilter(slug)}
+            >
+              {slug === "inbox" ? "收件箱" : `#${slug}`}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="todo-scroll">
         {proposals.length > 0 && (
           <Group title="待确认" count={proposals.length} tone="proposal">
@@ -129,22 +317,22 @@ export function TodoPanel() {
         )}
         {groups.overdue.length > 0 && (
           <Group title="已逾期" count={groups.overdue.length} tone="danger">
-            {groups.overdue.map((todo) => <TodoRow key={todo.id} todo={todo} overdue />)}
+            {groups.overdue.map((todo) => renderRow(todo, true))}
           </Group>
         )}
         {groups.today.length > 0 && (
           <Group title="今天" count={groups.today.length}>
-            {groups.today.map((todo) => <TodoRow key={todo.id} todo={todo} />)}
+            {groups.today.map((todo) => renderRow(todo))}
           </Group>
         )}
         {groups.later.length > 0 && (
           <Group title="之后" count={groups.later.length}>
-            {groups.later.map((todo) => <TodoRow key={todo.id} todo={todo} />)}
+            {groups.later.map((todo) => renderRow(todo))}
           </Group>
         )}
         {groups.anytime.length > 0 && (
           <Group title="随时" count={groups.anytime.length}>
-            {groups.anytime.map((todo) => <TodoRow key={todo.id} todo={todo} />)}
+            {groups.anytime.map((todo) => renderRow(todo))}
           </Group>
         )}
         {empty && <p className="panel-empty">全部完成，今天可以轻松一点。</p>}
@@ -163,7 +351,7 @@ export function TodoPanel() {
                   transition={{ duration: 0.2 }}
                 >
                   <AnimatePresence initial={false}>
-                    {groups.done.map((todo) => <TodoRow key={todo.id} todo={todo} />)}
+                    {groups.done.map((todo) => renderRow(todo))}
                   </AnimatePresence>
                 </motion.ul>
               )}
@@ -171,6 +359,262 @@ export function TodoPanel() {
           </motion.section>
         )}
       </div>
+    </>
+  );
+}
+
+function TrackingSidebarContent() {
+  const items = useCal((s) => s.trackedItems);
+  const goals = useCal((s) => s.goals);
+  const selectedId = useCal((s) => s.selectedTrackingId);
+  const ready = useCal((s) => s.ready);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const goalMap = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
+  const openItems = useMemo(
+    () => items.filter((t) => t.status === "active" || t.status === "paused"),
+    [items],
+  );
+  const closedCount = useMemo(
+    () => items.filter((t) => t.status === "completed").length,
+    [items],
+  );
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    if (await quickAddTracking(title)) setTitle("");
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <form className="quick-add" onSubmit={submit}>
+        <Timeline className="quick-icon" />
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="新建跟踪事项，回车建项"
+          aria-label="新跟踪事项标题"
+          disabled={!ready || busy}
+          autoComplete="off"
+        />
+      </form>
+      <div className="todo-scroll">
+        {openItems.length === 0 && ready ? (
+          <p className="panel-empty">暂无悬而未决的跟踪事项。</p>
+        ) : (
+          <ul className="side-cards">
+            {openItems.map((item) => {
+              const goal = item.goal_id ? goalMap.get(item.goal_id) : undefined;
+              const stamp = localParts(item.last_effective_at_ms ?? item.updated_at_ms);
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="side-track-card"
+                    data-active={selectedId === item.id}
+                    data-status={item.status}
+                    onClick={() => inspectTracking(item.id, true)}
+                  >
+                    <div className="side-card-top">
+                      <span className="status-dot" data-status={item.status} />
+                      <strong className="side-card-title">{item.title}</strong>
+                      <span className="side-seq">#{item.update_count}</span>
+                    </div>
+                    <p className="side-card-state">{item.current_state || "等待进展"}</p>
+                    <div className="side-card-foot">
+                      <span>{relativeDay(stamp.date)} {stamp.time}</span>
+                      {goal && <span className="side-goal-tag" data-category={goal.category}>{goal.title}</span>}
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {closedCount > 0 && (
+          <button
+            type="button"
+            className="side-more-btn"
+            onClick={() => setSurface("tracking")}
+          >
+            查看全部与 {closedCount} 项已结项记录 <ArrowUpRight />
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function GoalsSidebarContent() {
+  const goals = useCal((s) => s.goals);
+  const selectedId = useCal((s) => s.selectedGoalId);
+  const ready = useCal((s) => s.ready);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const openGoals = useMemo(
+    () => goals.filter((g) => g.status === "active" || g.status === "paused"),
+    [goals],
+  );
+  const completedCount = useMemo(
+    () => goals.filter((g) => g.status === "completed").length,
+    [goals],
+  );
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    if (await quickAddGoal(title)) setTitle("");
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <form className="quick-add" onSubmit={submit}>
+        <Target className="quick-icon" />
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="添加目标，回车创建"
+          aria-label="新目标标题"
+          disabled={!ready || busy}
+          autoComplete="off"
+        />
+      </form>
+      <div className="todo-scroll">
+        {openGoals.length === 0 && ready ? (
+          <p className="panel-empty">设定一个长期或阶段目标，把待办与跟踪串联起来。</p>
+        ) : (
+          <ul className="side-cards">
+            {openGoals.map((goal) => {
+              const pct = goal.stats.computed_progress_pct;
+              return (
+                <li key={goal.id}>
+                  <button
+                    type="button"
+                    className="side-goal-card"
+                    data-category={goal.category}
+                    data-active={selectedId === goal.id}
+                    onClick={() => inspectGoal(goal.id, true)}
+                  >
+                    <div className="side-card-top">
+                      <i className="cat-dot" />
+                      <strong className="side-card-title">{goal.title}</strong>
+                      <span className="side-pct">{pct}%</span>
+                    </div>
+                    <span className="goal-bar">
+                      <motion.span initial={false} animate={{ scaleX: pct / 100 }} />
+                    </span>
+                    <div className="side-card-foot">
+                      <span>
+                        {HORIZON_LABEL[goal.horizon] ?? goal.horizon}
+                        {goal.target_date ? ` · ${dayLabel(goal.target_date)}` : ""}
+                      </span>
+                      <span>
+                        {goal.stats.todos_done}/{goal.stats.todos_total} 待办 · {goal.stats.milestones_done}/{goal.stats.milestones_total} 里程碑
+                      </span>
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {completedCount > 0 && (
+          <button
+            type="button"
+            className="side-more-btn"
+            onClick={() => setSurface("goals")}
+          >
+            打开目标面板（含 {completedCount} 项已达成） <ArrowUpRight />
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function TodosBoard() {
+  return (
+    <section className="todos-surface" aria-label="待办面板">
+      <TodosSidebarContent />
+    </section>
+  );
+}
+
+export function TodoPanel() {
+  const tab = useCal((s) => s.sidebarTab);
+  const todos = useCal((s) => s.todos);
+  const proposals = useCal((s) => s.todoProposals);
+  const trackedItems = useCal((s) => s.trackedItems);
+  const goals = useCal((s) => s.goals);
+
+  const openTodoCount = useMemo(
+    () => todos.filter((t) => t.status === "todo" && !t.parent_id).length + proposals.length,
+    [todos, proposals],
+  );
+  const activeTrackCount = useMemo(
+    () => trackedItems.filter((t) => t.status === "active").length,
+    [trackedItems],
+  );
+  const activeGoalCount = useMemo(
+    () => goals.filter((g) => g.status === "active").length,
+    [goals],
+  );
+
+  const tabs: { value: SidebarTab; label: string; count: number }[] = [
+    { value: "todos", label: "待办", count: openTodoCount },
+    { value: "tracking", label: "跟踪", count: activeTrackCount },
+    { value: "goals", label: "目标", count: activeGoalCount },
+  ];
+
+  return (
+    <section className="todo-panel" aria-label="侧栏面板">
+      <header className="panel-head panel-tabs-head">
+        <div className="panel-tabs" role="tablist" aria-label="待办、跟踪与目标切换">
+          {tabs.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.value}
+              className="panel-tab"
+              onClick={() => setSidebarTab(t.value)}
+            >
+              {tab === t.value && (
+                <motion.span
+                  layoutId="sidebar-tab-pill"
+                  className="panel-tab-pill"
+                  transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                />
+              )}
+              <span className="panel-tab-label">
+                {t.label}
+                {t.count > 0 && <em>{t.count}</em>}
+              </span>
+            </button>
+          ))}
+        </div>
+        {tab !== "todos" && (
+          <button
+            type="button"
+            className="icon-btn sm"
+            title={tab === "tracking" ? "打开完整跟踪面板 (K)" : "打开完整目标面板 (G)"}
+            aria-label={tab === "tracking" ? "打开完整跟踪面板" : "打开完整目标面板"}
+            onClick={() => setSurface(tab === "tracking" ? "tracking" : "goals")}
+          >
+            <ArrowUpRight />
+          </button>
+        )}
+      </header>
+      {tab === "todos" && <TodosSidebarContent />}
+      {tab === "tracking" && <TrackingSidebarContent />}
+      {tab === "goals" && <GoalsSidebarContent />}
     </section>
   );
 }

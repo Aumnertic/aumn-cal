@@ -2,8 +2,10 @@ use crate::{
     db::{self, Db},
     error::{Error, Result},
     events::{self, Event, EventQuery, Occurrence},
+    goals::{self, Goal},
     time,
     todos::{self, Todo, TodoQuery},
+    tracking::{self, TrackedItem, TrackedUpdate},
 };
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -224,6 +226,9 @@ pub struct Changes {
     pub cursor_ms: i64,
     pub events: Vec<Event>,
     pub todos: Vec<Todo>,
+    pub goals: Vec<Goal>,
+    pub tracked_items: Vec<TrackedItem>,
+    pub tracked_updates: Vec<TrackedUpdate>,
     pub recurrence_overrides: BTreeMap<String, Vec<RecurrenceOverride>>,
 }
 
@@ -250,6 +255,9 @@ pub fn changes(db: &Db, since: i64) -> Result<Changes> {
             .prepare_cached("SELECT * FROM todos WHERE updated_at_ms>?1 ORDER BY updated_at_ms,id")?
             .query_map([since], Todo::row)?
             .collect::<rusqlite::Result<_>>()?;
+        let goals = goals::changed_since(&tx, since)?;
+        let tracked_items = tracking::changed_items_since(&tx, since)?;
+        let tracked_updates = tracking::changed_updates_since(&tx, since)?;
         // Each changed series supplies a replacement snapshot, including an
         // empty list when its last exception disappeared.
         let mut recurrence_overrides = BTreeMap::new();
@@ -286,6 +294,9 @@ pub fn changes(db: &Db, since: i64) -> Result<Changes> {
             cursor_ms: cursor.max(since),
             events,
             todos,
+            goals,
+            tracked_items,
+            tracked_updates,
             recurrence_overrides,
         })
     })

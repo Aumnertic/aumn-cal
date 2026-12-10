@@ -3,7 +3,9 @@ use crate::{
     db::{self, Db},
     error::{Error, Result},
     events::{self, Action, Edit, Event, idempotency_id, patch, priority, version},
+    goals::{Goal, clean_optional_id},
     time,
+    tracking::{TrackedItem, touch_goal_if_some},
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, params};
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,10 @@ pub struct TodoFields {
     pub due_date: Option<String>,
     pub due_at_ms: Option<i64>,
     pub scheduled_event_id: Option<String>,
+    #[serde(default)]
+    pub goal_id: Option<String>,
+    #[serde(default)]
+    pub tracked_item_id: Option<String>,
     #[serde(default = "priority")]
     pub priority: u8,
 }
@@ -57,18 +63,24 @@ pub struct TodoQuery {
     pub status: Option<String>,
     pub list_slug: Option<String>,
     pub parent_id: Option<String>,
+    pub goal_id: Option<String>,
+    pub tracked_item_id: Option<String>,
     pub source: Option<String>,
     pub external_id: Option<String>,
 }
 
 impl TodoFields {
-    pub fn validate(&self, db: &Connection, id: Option<&str>, old: Option<&Todo>) -> Result<()> {
+    pub fn validate(&mut self, db: &Connection, id: Option<&str>, old: Option<&Todo>) -> Result<()> {
         events::title(&self.title)?;
         if self.priority > 3 || self.list_slug.trim().is_empty() {
             return Err(Error::invalid(
                 "priority must be 0..3 and list_slug must be nonempty",
             ));
         }
+        self.parent_id = clean_optional_id(self.parent_id.take());
+        self.scheduled_event_id = clean_optional_id(self.scheduled_event_id.take());
+        self.goal_id = clean_optional_id(self.goal_id.take());
+        self.tracked_item_id = clean_optional_id(self.tracked_item_id.take());
         if let Some(due) = &self.due_date {
             time::date(due)?;
         }
@@ -80,6 +92,16 @@ impl TodoFields {
         }
         if let Some(event) = &self.scheduled_event_id {
             Event::get(db, event)?;
+        }
+        if let Some(gid) = &self.goal_id
+            && !Goal::exists(db, gid)?
+        {
+            return Err(Error::NotFound("goal"));
+        }
+        if let Some(tid) = &self.tracked_item_id
+            && !TrackedItem::exists(db, tid)?
+        {
+            return Err(Error::NotFound("tracked item"));
         }
         if let Some(parent_id) = &self.parent_id {
             if id == Some(parent_id) {
@@ -122,6 +144,8 @@ impl Todo {
                 due_date: row.get("due_date")?,
                 due_at_ms: row.get("due_at_ms")?,
                 scheduled_event_id: row.get("scheduled_event_id")?,
+                goal_id: row.get("goal_id")?,
+                tracked_item_id: row.get("tracked_item_id")?,
                 priority: row.get("priority")?,
             },
             status: row.get("status")?,
@@ -178,17 +202,19 @@ impl Todo {
         let f = &self.fields;
         tx.prepare_cached(
             "INSERT INTO todos(id,list_slug,parent_id,source,external_id,source_ref,title,notes,due_date,
-                 due_at_ms,scheduled_event_id,status,priority,completed_at_ms,version,created_at_ms,updated_at_ms)
-             VALUES (:id,:list,:parent,:source,:external,:ref,:title,:notes,:date,:due,:event,:status,
+                 due_at_ms,scheduled_event_id,goal_id,tracked_item_id,status,priority,completed_at_ms,version,created_at_ms,updated_at_ms)
+             VALUES (:id,:list,:parent,:source,:external,:ref,:title,:notes,:date,:due,:event,:goal,:tracked,:status,
                  :priority,:completed,:version,:created,:updated)
              ON CONFLICT(id) DO UPDATE SET list_slug=excluded.list_slug,parent_id=excluded.parent_id,
                  title=excluded.title,notes=excluded.notes,due_date=excluded.due_date,due_at_ms=excluded.due_at_ms,
-                 scheduled_event_id=excluded.scheduled_event_id,status=excluded.status,priority=excluded.priority,
+                 scheduled_event_id=excluded.scheduled_event_id,goal_id=excluded.goal_id,tracked_item_id=excluded.tracked_item_id,
+                 status=excluded.status,priority=excluded.priority,
                  completed_at_ms=excluded.completed_at_ms,version=excluded.version,updated_at_ms=excluded.updated_at_ms"
         )?.execute(named_params! {
             ":id": self.id, ":list": f.list_slug, ":parent": f.parent_id, ":source": self.source,
             ":external": self.external_id, ":ref": self.source_ref, ":title": f.title, ":notes": f.notes,
-            ":date": f.due_date, ":due": f.due_at_ms, ":event": f.scheduled_event_id, ":status": self.status,
+            ":date": f.due_date, ":due": f.due_at_ms, ":event": f.scheduled_event_id,
+            ":goal": f.goal_id, ":tracked": f.tracked_item_id, ":status": self.status,
             ":priority": f.priority, ":completed": self.completed_at_ms, ":version": self.version,
             ":created": self.created_at_ms, ":updated": self.updated_at_ms,
         })?;
@@ -222,6 +248,7 @@ pub fn create(db: &Db, mut request: NewTodo, actor: Actor, proposal: bool) -> Re
             if proposal { "tentative" } else { "todo" },
             None,
         )?;
+        touch_goal_if_some(tx, todo.fields.goal_id.as_deref(), todo.updated_at_ms)?;
         db::mirror_change(tx, "todo", &todo.id, todo.active(), false)?;
         Ok(todo)
     })
@@ -296,6 +323,12 @@ fn change(tx: &Transaction<'_>, old: Todo, mut new: Todo) -> Result<Todo> {
     }
     new.advance(tx)?;
     new.save(tx)?;
+    if old.fields.goal_id != new.fields.goal_id || old.status != new.status {
+        touch_goal_if_some(tx, old.fields.goal_id.as_deref(), new.updated_at_ms)?;
+        if new.fields.goal_id != old.fields.goal_id {
+            touch_goal_if_some(tx, new.fields.goal_id.as_deref(), new.updated_at_ms)?;
+        }
+    }
     // Queue child moves before removing the corresponding parent from Google Tasks.
     let detach_local = matches!(new.status.as_str(), "cancelled" | "dismissed");
     let leaves_tasks =
@@ -342,8 +375,20 @@ pub fn list(connection: &Connection, query: &TodoQuery) -> Result<Vec<Todo>> {
         "SELECT * FROM todos WHERE (?1='all' OR status=?1 OR (?1='active' AND status IN ('todo','done')))
          AND (?2 IS NULL OR list_slug=?2) AND (?3 IS NULL OR parent_id=?3)
          AND (?4 IS NULL OR source=?4) AND (?5 IS NULL OR external_id=?5)
+         AND (?6 IS NULL OR goal_id=?6) AND (?7 IS NULL OR tracked_item_id=?7)
          ORDER BY due_date IS NULL AND due_at_ms IS NULL, coalesce(due_date, date(due_at_ms / 1000,'unixepoch')),
            due_at_ms, priority DESC,created_at_ms,id"
-    )?.query_map(params![status, query.list_slug, query.parent_id, query.source, query.external_id], Todo::row)?
+    )?.query_map(
+        params![
+            status,
+            query.list_slug,
+            query.parent_id,
+            query.source,
+            query.external_id,
+            query.goal_id,
+            query.tracked_item_id
+        ],
+        Todo::row,
+    )?
         .collect::<rusqlite::Result<_>>()?)
 }

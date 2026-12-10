@@ -1,15 +1,28 @@
 import { api, ApiError, listen, requestKey } from "./api";
 import { getState, setState } from "./store";
-import type { CalEvent, EditorState, Ev, EventDraft, Mode, Todo, TodoDraft } from "./types";
+import type {
+  CalEvent,
+  EditorState,
+  Ev,
+  EventDraft,
+  Goal,
+  GoalDraft,
+  Mode,
+  SidebarTab,
+  Surface,
+  Todo,
+  TodoDraft,
+  TrackedItem,
+  TrackedItemDetail,
+  TrackedUpdate,
+  TrackingDraft,
+} from "./types";
 import {
   addDays, addMonths, daysFrom, instant, monday, monthStart, setZone, today, toEv, getZone,
 } from "./time";
 
 /* ── Data window ─────────────────────────────────────────── */
 
-/** We always load the whole 6-week month grid around the selected day: switching
- *  between day / week / month inside one month never refetches, and the mini
- *  calendar gets its dots for free. */
 export const windowKey = (day: string) => monthStart(day);
 export const gridDays = (day: string) => daysFrom(monday(monthStart(day)), 42);
 
@@ -21,6 +34,7 @@ export function visibleDays(day: string, mode: Mode) {
 
 let session: AbortController | null = null;
 let inflight: AbortController | null = null;
+let detailInflight: AbortController | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 let sessionEpoch = 0;
 
@@ -30,7 +44,7 @@ export function queueRefresh(delay = 60) {
 }
 
 async function refresh() {
-  const { authenticated, day } = getState();
+  const { authenticated, day, selectedGoalId, selectedTrackingId } = getState();
   if (!authenticated) return;
   const epoch = sessionEpoch;
   inflight?.abort();
@@ -40,29 +54,51 @@ async function refresh() {
   const days = gridDays(day);
   const options = { signal: controller.signal };
   try {
-    // Padding keeps civil all-day events that originate in a different timezone.
     const from = instant(addDays(days[0], -1), "00:00", getZone(), true);
     const to = instant(addDays(days[41], 2), "00:00", getZone(), true);
     const now = Date.now();
-    const [agenda, upcoming, todos, eventProposals, todoProposals] = await Promise.all([
+    const [agenda, upcoming, todos, eventProposals, todoProposals, goalsResp, trackingResp] = await Promise.all([
       api<{ events: CalEvent[] }>(`/v1/agenda?from_ms=${from}&to_ms=${to}&include_todos=0`, options),
       api<{ events: CalEvent[] }>(`/v1/agenda?from_ms=${now - 43_200_000}&to_ms=${now + 172_800_000}&include_todos=0`, options),
       api<{ todos: Todo[] }>("/v1/todos", options),
       api<{ events: CalEvent[] }>("/v1/events?status=tentative", options),
       api<{ todos: Todo[] }>("/v1/todos?status=tentative", options),
+      api<{ goals: Goal[] }>("/v1/goals?status=all", options),
+      api<{ items: TrackedItem[] }>("/v1/tracking?status=all", options),
     ]);
     if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
+
+    const goals = goalsResp.goals;
+    const trackedItems = trackingResp.items.filter((t) => t.status !== "cancelled");
+    const nextGoalId =
+      selectedGoalId && goals.some((g) => g.id === selectedGoalId)
+        ? selectedGoalId
+        : (goals.find((g) => g.status === "active") ?? goals[0] ?? null)?.id ?? null;
+    const nextTrackingId =
+      selectedTrackingId && trackedItems.some((t) => t.id === selectedTrackingId)
+        ? selectedTrackingId
+        : (trackedItems.find((t) => t.status === "active") ?? trackedItems[0] ?? null)?.id ?? null;
+
     setState({
       ready: true,
       loadedKey: key,
       notice: "",
       events: agenda.events.map(toEv),
       upcoming: upcoming.events.map(toEv),
-      // Todos waiting out their undo window stay hidden even if a refresh lands meanwhile.
       todos: todos.todos.filter((todo) => (todo.status === "todo" || todo.status === "done") && !pendingDeletes.has(todo.id)),
+      goals,
+      trackedItems,
+      selectedGoalId: nextGoalId,
+      selectedTrackingId: nextTrackingId,
       eventProposals: eventProposals.events.map(toEv),
       todoProposals: todoProposals.todos,
     });
+
+    if (nextTrackingId) {
+      void loadTrackingDetail(nextTrackingId);
+    } else {
+      setState({ trackingDetail: null });
+    }
   } catch (error) {
     if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
@@ -112,11 +148,14 @@ export function expireSession(notice = "", reloginUrl = "/auth/login") {
   sessionEpoch++;
   session?.abort();
   inflight?.abort();
+  detailInflight?.abort();
   clearTimeout(refreshTimer);
   setState({
     authenticated: false, authChecked: true, reloginUrl,
     connection: "offline", ready: false, loadedKey: "", notice,
-    events: [], upcoming: [], todos: [], eventProposals: [], todoProposals: [],
+    events: [], upcoming: [], todos: [], goals: [], trackedItems: [],
+    selectedGoalId: null, selectedTrackingId: null, trackingDetail: null, trackingLoading: false,
+    eventProposals: [], todoProposals: [],
     editor: null, card: null, inboxOpen: false, toast: null,
   });
 }
@@ -133,23 +172,57 @@ export async function logout() {
   expireSession("已退出登录，重新进入需再次验证。", reloginUrl);
 }
 
-/* ── Navigation ──────────────────────────────────────────── */
+/* ── Navigation & Workspace Surfaces ─────────────────────── */
 
 export function selectDay(day: string, direction = 0) {
   const current = getState();
   if (!direction && day !== current.day) direction = day > current.day ? 1 : -1;
-  setState({ day, mini: monthStart(day), direction, card: null });
+  setState({ day, mini: monthStart(day), direction, surface: "calendar", card: null });
   if (windowKey(day) !== current.loadedKey) queueRefresh(0);
 }
 
 export function step(delta: number) {
-  const { day, mode } = getState();
+  const { day, mode, surface } = getState();
+  if (surface !== "calendar") setState({ surface: "calendar" });
   const next = mode === "month" ? addMonths(day, delta) : addDays(day, delta * (mode === "week" ? 7 : 1));
   selectDay(next, delta);
 }
 
 export const goToday = () => selectDay(today());
-export const setMode = (mode: Mode) => setState({ mode, direction: 0, card: null });
+export const setMode = (mode: Mode) => setState({ mode, surface: "calendar", direction: 0, card: null });
+export const setSurface = (surface: Surface) =>
+  setState((s) => ({
+    surface,
+    card: null,
+    sidebarTab:
+      surface === "goals"
+        ? "goals"
+        : surface === "tracking"
+        ? "tracking"
+        : surface === "todos"
+        ? "todos"
+        : s.sidebarTab,
+  }));
+export const setSidebarTab = (sidebarTab: SidebarTab) => setState({ sidebarTab });
+
+export function inspectGoal(goalId: string, openFullPanel = true) {
+  setState((s) => ({
+    selectedGoalId: goalId,
+    sidebarTab: "goals",
+    surface: openFullPanel ? "goals" : s.surface,
+    card: null,
+  }));
+}
+
+export function inspectTracking(itemId: string, openFullPanel = true) {
+  setState((s) => ({
+    selectedTrackingId: itemId,
+    sidebarTab: "tracking",
+    surface: openFullPanel ? "tracking" : s.surface,
+    card: null,
+  }));
+  void loadTrackingDetail(itemId);
+}
 
 /* ── Feedback ────────────────────────────────────────────── */
 
@@ -182,7 +255,6 @@ export function openEditor(editor: EditorState) {
 export async function openEventEditor(event: CalEvent | null, draft?: EventDraft, confirm = false) {
   if (!getState().authenticated) return;
   let item = event;
-  // Occurrences of a recurring series edit the whole series: load the master.
   if (item?.rrule) {
     try {
       item = await api<CalEvent>(`/v1/events/${encodeURIComponent(item.id)}`);
@@ -194,19 +266,26 @@ export async function openEventEditor(event: CalEvent | null, draft?: EventDraft
   openEditor({ kind: "event", item, draft, confirm });
 }
 
-export const openTodoEditor = (item: Todo | null, draft?: TodoDraft) => openEditor({ kind: "todo", item, draft });
+export const openTodoEditor = (item: Todo | null, draft?: TodoDraft) =>
+  openEditor({ kind: "todo", item, draft });
 
-/** Closing must also drop focus: the exiting modal keeps its input focused during the
- *  fade-out, which would otherwise swallow the next keyboard shortcut. */
+export const openGoalEditor = (item: Goal | null, draft?: GoalDraft) =>
+  openEditor({ kind: "goal", item, draft });
+
+export const openTrackingEditor = (item: TrackedItem | null, draft?: TrackingDraft) =>
+  openEditor({ kind: "tracking", item, draft });
+
 export function closeEditor() {
   (document.activeElement as HTMLElement | null)?.blur();
   setState({ editor: null });
 }
 
-const resource = (kind: "event" | "todo", id?: string) =>
-  `/v1/${kind === "event" ? "events" : "todos"}${id ? `/${encodeURIComponent(id)}` : ""}`;
+const resource = (kind: "event" | "todo" | "goal" | "tracking", id?: string) => {
+  const seg =
+    kind === "event" ? "events" : kind === "todo" ? "todos" : kind === "goal" ? "goals" : "tracking";
+  return `/v1/${seg}${id ? `/${encodeURIComponent(id)}` : ""}`;
+};
 
-/** Persist the editor. Returns an error message for the form, or null on success. */
 export async function submitEditor(body: Record<string, unknown>, key: string): Promise<string | null> {
   const { editor, authenticated } = getState();
   if (!editor || !authenticated) return null;
@@ -216,6 +295,22 @@ export async function submitEditor(body: Record<string, unknown>, key: string): 
       const { version, ...patch } = body;
       await api(resource("event", item.id) + "/confirm", { method: "POST", key, body: { version, patch } });
       toast("提案已确认");
+    } else if (kind === "goal") {
+      const saved = await api<Goal>(resource("goal", item?.id), {
+        method: item ? "PATCH" : "POST",
+        key,
+        body,
+      });
+      setState({ selectedGoalId: saved.id });
+      toast(item ? "目标已更新" : "目标已创建");
+    } else if (kind === "tracking") {
+      const saved = await api<TrackedItem>(resource("tracking", item?.id), {
+        method: item ? "PATCH" : "POST",
+        key,
+        body,
+      });
+      setState({ selectedTrackingId: saved.id });
+      toast(item ? "跟踪项已更新" : "跟踪项已建立");
     } else {
       await api(resource(kind, item?.id), { method: item ? "PATCH" : "POST", key, body });
       toast(kind === "event" ? "日程已保存" : "待办已保存");
@@ -258,9 +353,6 @@ export async function cancelEvent(event: CalEvent) {
   }
 }
 
-/** Dragging an edge of a block in the time grid: shift start/end by the given deltas (ms).
- *  Applied optimistically to every visible occurrence; recurring events shift the whole
- *  series by patching the master with the same deltas. */
 export async function resizeEvent(event: Ev, dStart: number, dEnd: number) {
   if (!getState().authenticated || (!dStart && !dEnd)) return;
   const shift = (list: Ev[]) => list.map((e) => (e.id === event.id
@@ -286,7 +378,6 @@ export async function resizeEvent(event: Ev, dStart: number, dEnd: number) {
 export async function toggleTodo(todo: Todo) {
   if (!getState().authenticated) return;
   const done = todo.status === "done";
-  // Optimistic: flip locally so the row animates into its new group immediately.
   setState((s) => ({
     todos: s.todos.map((t) => t.id === todo.id
       ? { ...t, status: done ? "todo" : "done", completed_at_ms: done ? null : Date.now() } : t),
@@ -300,10 +391,21 @@ export async function toggleTodo(todo: Todo) {
   }
 }
 
-export async function quickAddTodo(title: string, due?: { due_date?: string | null; due_at_ms?: number | null }) {
+export async function quickAddTodo(
+  title: string,
+  extra?: {
+    due_date?: string | null;
+    due_at_ms?: number | null;
+    list_slug?: string;
+    parent_id?: string | null;
+    goal_id?: string | null;
+    tracked_item_id?: string | null;
+    priority?: number;
+  },
+) {
   if (!getState().authenticated || !title.trim()) return false;
   try {
-    await api(resource("todo"), { method: "POST", key: requestKey(), body: { title: title.trim(), ...due } });
+    await api(resource("todo"), { method: "POST", key: requestKey(), body: { title: title.trim(), ...extra } });
     queueRefresh(0);
     return true;
   } catch (error) {
@@ -312,7 +414,6 @@ export async function quickAddTodo(title: string, due?: { due_date?: string | nu
   }
 }
 
-/** Dropping a todo on the calendar schedules it: a time slot sets `due_at_ms`, a day sets `due_date`. */
 export async function scheduleTodo(todo: Todo, due: { due_date: string | null; due_at_ms: number | null }) {
   if (!getState().authenticated) return;
   setState((s) => ({ todos: s.todos.map((t) => (t.id === todo.id ? { ...t, ...due } : t)), draggingTodo: null }));
@@ -328,9 +429,6 @@ export async function scheduleTodo(todo: Todo, due: { due_date: string | null; d
 
 /* ── Deleting todos (undoable) ───────────────────────────── */
 
-/** The backend's todo delete (`cancel`) has no restore, so "undo" works by not
- *  sending it yet: the todo disappears at once, and the request only goes out
- *  when the undo window closes. Undo just cancels the timer. */
 const UNDO_MS = 8000;
 const pendingDeletes = new Map<string, { todo: Todo; timer: ReturnType<typeof setTimeout> }>();
 
@@ -372,7 +470,6 @@ export function deleteTodo(todo: Todo) {
   });
 }
 
-// Closing the page inside the undo window must not silently drop the delete.
 addEventListener("pagehide", () => {
   if (!getState().authenticated) return;
   for (const [id, { todo, timer }] of pendingDeletes) {
@@ -386,11 +483,229 @@ addEventListener("pagehide", () => {
   pendingDeletes.clear();
 });
 
+/* ── Goals ───────────────────────────────────────────────── */
+
+export async function quickAddGoal(
+  title: string,
+  extra?: Partial<Pick<Goal, "category" | "horizon" | "target_date" | "summary">>,
+) {
+  if (!getState().authenticated || !title.trim()) return false;
+  try {
+    const created = await api<Goal>(resource("goal"), {
+      method: "POST",
+      key: requestKey(),
+      body: { title: title.trim(), ...extra },
+    });
+    setState({ selectedGoalId: created.id });
+    queueRefresh(0);
+    return true;
+  } catch (error) {
+    report(error);
+    return false;
+  }
+}
+
+export async function transitionGoal(
+  goal: Goal,
+  action: "complete" | "pause" | "reopen" | "archive",
+  reason?: string,
+) {
+  if (!getState().authenticated) return;
+  try {
+    await api(resource("goal", goal.id) + "/" + action, {
+      method: "POST",
+      body: { version: goal.version, reason: reason?.trim() || undefined },
+    });
+    const labels = {
+      complete: "目标已标记达成",
+      pause: "目标已暂停",
+      reopen: "目标已恢复进行",
+      archive: "目标已归档",
+    };
+    toast(labels[action]);
+    queueRefresh(0);
+  } catch (error) {
+    report(error);
+  }
+}
+
+export async function toggleGoalMilestone(goal: Goal, milestoneId: string) {
+  if (!getState().authenticated) return;
+  // Optimistic toggle
+  setState((s) => ({
+    goals: s.goals.map((g) =>
+      g.id === goal.id
+        ? {
+            ...g,
+            milestones: g.milestones.map((m) => (m.id === milestoneId ? { ...m, done: !m.done } : m)),
+          }
+        : g,
+    ),
+  }));
+  try {
+    await api(resource("goal", goal.id) + "/toggle_milestone", {
+      method: "POST",
+      body: { version: goal.version, milestone_id: milestoneId },
+    });
+  } catch (error) {
+    report(error);
+  } finally {
+    queueRefresh(0);
+  }
+}
+
+export async function addGoalMilestone(goal: Goal, title: string, targetDate?: string) {
+  if (!getState().authenticated || !title.trim()) return false;
+  try {
+    const nextMilestones = [
+      ...goal.milestones,
+      { id: "", title: title.trim(), done: false, target_date: targetDate || null },
+    ];
+    await api(resource("goal", goal.id), {
+      method: "PATCH",
+      body: { version: goal.version, milestones: nextMilestones },
+    });
+    queueRefresh(0);
+    return true;
+  } catch (error) {
+    report(error);
+    return false;
+  }
+}
+
+export async function removeGoalMilestone(goal: Goal, milestoneId: string) {
+  if (!getState().authenticated) return;
+  try {
+    const nextMilestones = goal.milestones.filter((m) => m.id !== milestoneId);
+    await api(resource("goal", goal.id), {
+      method: "PATCH",
+      body: { version: goal.version, milestones: nextMilestones },
+    });
+    queueRefresh(0);
+  } catch (error) {
+    report(error);
+  }
+}
+
+/* ── Tracking ────────────────────────────────────────────── */
+
+export async function loadTrackingDetail(itemId: string, appendCursor?: string) {
+  if (!getState().authenticated) return;
+  detailInflight?.abort();
+  const controller = new AbortController();
+  detailInflight = controller;
+  setState({ trackingLoading: true });
+  try {
+    const qs = appendCursor ? `?limit=50&cursor=${encodeURIComponent(appendCursor)}` : "?limit=50";
+    const detail = await api<TrackedItemDetail>(`${resource("tracking", itemId)}${qs}`, {
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || !getState().authenticated) return;
+    setState((s) => {
+      if (appendCursor && s.trackingDetail?.id === itemId) {
+        const seen = new Set(s.trackingDetail.updates.map((u) => u.id));
+        const merged: TrackedUpdate[] = [
+          ...s.trackingDetail.updates,
+          ...detail.updates.filter((u) => !seen.has(u.id)),
+        ];
+        return {
+          trackingLoading: false,
+          trackingDetail: { ...detail, updates: merged },
+        };
+      }
+      return { trackingLoading: false, trackingDetail: detail };
+    });
+  } catch (error) {
+    if (controller.signal.aborted || !getState().authenticated) return;
+    setState({ trackingLoading: false });
+    if (error instanceof ApiError && error.status === 404) {
+      setState({ trackingDetail: null });
+    } else {
+      report(error);
+    }
+  }
+}
+
+export async function quickAddTracking(
+  title: string,
+  extra?: { goal_id?: string | null; current_state?: string; background?: string },
+) {
+  if (!getState().authenticated || !title.trim()) return false;
+  try {
+    const created = await api<TrackedItemDetail>(resource("tracking"), {
+      method: "POST",
+      key: requestKey(),
+      body: { title: title.trim(), ...extra },
+    });
+    setState({ selectedTrackingId: created.id, trackingDetail: created });
+    queueRefresh(0);
+    return true;
+  } catch (error) {
+    report(error);
+    return false;
+  }
+}
+
+export async function appendTrackingUpdate(
+  itemId: string,
+  payload: {
+    current_state: string;
+    title?: string;
+    description?: string;
+    effective_at_ms?: number;
+    source_ref?: string;
+  },
+) {
+  if (!getState().authenticated || !payload.current_state.trim()) return false;
+  try {
+    await api(`${resource("tracking", itemId)}/updates`, {
+      method: "POST",
+      body: {
+        current_state: payload.current_state.trim(),
+        title: payload.title?.trim() || undefined,
+        description: payload.description?.trim() || "",
+        effective_at_ms: payload.effective_at_ms,
+        source_kind: "manual",
+        source_ref: payload.source_ref?.trim() || undefined,
+      },
+    });
+    toast("已追加跟踪进展");
+    queueRefresh(0);
+    return true;
+  } catch (error) {
+    report(error);
+    return false;
+  }
+}
+
+export async function transitionTracking(
+  item: TrackedItem,
+  action: "complete" | "pause" | "reopen" | "cancel",
+  reason?: string,
+) {
+  if (!getState().authenticated) return;
+  try {
+    await api(resource("tracking", item.id) + "/" + action, {
+      method: "POST",
+      body: { version: item.version, reason: reason?.trim() || undefined },
+    });
+    const labels = {
+      complete: "事项已结项",
+      pause: "跟踪已暂停",
+      reopen: "跟踪已重新开启",
+      cancel: "跟踪项已移除",
+    };
+    toast(labels[action]);
+    queueRefresh(0);
+  } catch (error) {
+    report(error);
+  }
+}
+
 /* ── Proposals ───────────────────────────────────────────── */
 
 export async function actOnProposal(kind: "event" | "todo", item: Ev | Todo, action: "confirm" | "dismiss") {
   if (!getState().authenticated) return;
-  // Optimistic: confirmed events "settle" in place, dismissed ones fade out.
   if (kind === "event") {
     setState((s) => ({
       card: null,
@@ -414,7 +729,6 @@ export async function actOnProposal(kind: "event" | "todo", item: Ev | Todo, act
   }
 }
 
-/** Events shown on the calendar: confirmed agenda + pending proposals (deduped). */
 export function displayEvents(events: Ev[], proposals: Ev[]) {
   const seen = new Set(events.map((e) => e.id));
   return [...events, ...proposals.filter((p) => !seen.has(p.id))];

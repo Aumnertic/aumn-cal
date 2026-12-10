@@ -406,6 +406,20 @@ impl Tasks {
             if todo != old {
                 todo.advance(tx)?;
                 todo.save(tx)?;
+                if old.fields.goal_id != todo.fields.goal_id || old.status != todo.status {
+                    crate::tracking::touch_goal_if_some(
+                        tx,
+                        old.fields.goal_id.as_deref(),
+                        todo.updated_at_ms,
+                    )?;
+                    if todo.fields.goal_id != old.fields.goal_id {
+                        crate::tracking::touch_goal_if_some(
+                            tx,
+                            todo.fields.goal_id.as_deref(),
+                            todo.updated_at_ms,
+                        )?;
+                    }
+                }
             }
             todo
         } else {
@@ -482,6 +496,8 @@ fn remote_fields(
         due_date: date.map(|date| date.to_string()),
         due_at_ms: None,
         scheduled_event_id: local.and_then(|f| f.scheduled_event_id.clone()),
+        goal_id: local.and_then(|f| f.goal_id.clone()),
+        tracked_item_id: local.and_then(|f| f.tracked_item_id.clone()),
         priority: local.map(|f| f.priority).unwrap_or(2),
     };
     Ok(candidate)

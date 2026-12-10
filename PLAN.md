@@ -64,3 +64,7 @@ Google API 替身已验证 3 秒内推送、改期和勾选回流、回声抑制
   - 仅允许授权邮箱登录，用 Access OIDC（保持 `cal.aumnertic.top` 灰云直连东京）保护网页及其调用的 `/v1` API（含实时同步 SSE），回调签发 30 天持久化 `HttpOnly` 会话 Cookie（服务端落库 SHA-256 哈希），移除手动输入 Token 的登录入口和前端 Bearer Token 鉴权。
   - 同一浏览器刷新页面或关闭后重开时，会话有效即可直接进入。主动退出立即吊销会话并在下次登录强制 `prompt=login`，会话到期后需重新登录。
   - 切换时验证 CLI、Agent、MCP、Google Calendar Webhook 和 `.ics` 订阅仍可正常访问。
+- [x] **升级 Todo 面板并加入跨会话 `Tracking` 与长期 `Goal` 面板（对齐 `aumn-agent`）**
+  - 落地 `migrations/0004_goals_and_tracking.sql`（`goals`、`tracked_items`、`tracked_item_updates` 及 `todos.goal_id / tracked_item_id` 关联），仅限本地事实源推进 `change_clock` 与 `/v1/sync` / SSE，不污染 Google Calendar / Google Tasks 上行队列。
+  - 提供 `/v1/goals*`、`/v1/tracking*`（支持生效时间乱序补录、来源幂等去重、游标翻页与 `POST /v1/tracking/sync` Agent 双向无回环镜像），同步补齐 CLI 与 `/mcp` 工具。
+  - 桌面网页端升级三栏侧边快速切换（`待办 | 跟踪 | 目标`）、单层子任务/优先级/列表筛选/目标归属展示，并新增主工作区全宽 **事项跟踪面板（`K`）** 与 **目标面板（`G`）**。

@@ -61,7 +61,40 @@ enum Command {
         status: Option<String>,
         #[arg(long)]
         list: Option<String>,
+        #[arg(long)]
+        goal_id: Option<String>,
+        #[arg(long)]
+        tracked_item_id: Option<String>,
     },
+    Goals {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        horizon: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+    },
+    Goal {
+        id: String,
+    },
+    AddGoal(GoalArgs),
+    Tracking {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        goal_id: Option<String>,
+        #[arg(long = "query", short = 'q')]
+        q: Option<String>,
+    },
+    GetTracking {
+        id: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    AddTracking(TrackingArgs),
+    TrackUpdate(TrackUpdateArgs),
     AddEvent(EventArgs),
     AddTodo(TodoArgs),
     Propose {
@@ -78,6 +111,8 @@ enum Command {
     Dismiss(ActionArgs),
     Cancel(ActionArgs),
     Complete(ActionArgs),
+    Pause(ActionArgs),
+    Archive(ActionArgs),
     Reopen(ActionArgs),
     Restore(ActionArgs),
     ImportIcs {
@@ -114,6 +149,8 @@ enum SyncCommand {
 enum Kind {
     Event,
     Todo,
+    Goal,
+    Tracking,
 }
 
 #[derive(Args)]
@@ -123,6 +160,8 @@ struct ActionArgs {
     kind: Option<Kind>,
     #[arg(long)]
     version: Option<i64>,
+    #[arg(long)]
+    reason: Option<String>,
 }
 
 #[derive(Args)]
@@ -181,6 +220,10 @@ struct TodoOptions {
     parent_id: Option<String>,
     #[arg(long)]
     scheduled_event_id: Option<String>,
+    #[arg(long)]
+    goal_id: Option<String>,
+    #[arg(long)]
+    tracked_item_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -189,6 +232,53 @@ struct TodoArgs {
     common: CommonArgs,
     #[command(flatten)]
     todo: TodoOptions,
+}
+
+#[derive(Args)]
+struct GoalArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    #[arg(long)]
+    summary: Option<String>,
+    #[arg(long)]
+    category: Option<String>,
+    #[arg(long)]
+    horizon: Option<String>,
+    #[arg(long)]
+    target_date: Option<String>,
+}
+
+#[derive(Args)]
+struct TrackingArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    #[arg(long)]
+    background: Option<String>,
+    #[arg(long)]
+    state: Option<String>,
+    #[arg(long)]
+    goal_id: Option<String>,
+    #[arg(long)]
+    event_id: Option<String>,
+    #[arg(long)]
+    todo_id: Option<String>,
+    #[arg(long = "ref")]
+    refs: Vec<String>,
+}
+
+#[derive(Args)]
+struct TrackUpdateArgs {
+    id: String,
+    #[arg(long)]
+    state: String,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    description: Option<String>,
+    #[arg(long)]
+    effective_at: Option<String>,
+    #[arg(long)]
+    source_ref: Option<String>,
 }
 
 impl Cli {
@@ -245,7 +335,12 @@ impl Cli {
                 )
                 .await?
             }
-            Command::Todos { status, list } => {
+            Command::Todos {
+                status,
+                list,
+                goal_id,
+                tracked_item_id,
+            } => {
                 let mut request = client.request(Method::GET, &["v1", "todos"]);
                 if let Some(status) = status {
                     request = request.query(&[("status", status)]);
@@ -253,7 +348,98 @@ impl Cli {
                 if let Some(list) = list {
                     request = request.query(&[("list_slug", list)]);
                 }
+                if let Some(gid) = goal_id {
+                    request = request.query(&[("goal_id", gid)]);
+                }
+                if let Some(tid) = tracked_item_id {
+                    request = request.query(&[("tracked_item_id", tid)]);
+                }
                 Client::send(request).await?
+            }
+            Command::Goals {
+                status,
+                horizon,
+                category,
+            } => {
+                let mut request = client.request(Method::GET, &["v1", "goals"]);
+                if let Some(status) = status {
+                    request = request.query(&[("status", status)]);
+                }
+                if let Some(horizon) = horizon {
+                    request = request.query(&[("horizon", horizon)]);
+                }
+                if let Some(category) = category {
+                    request = request.query(&[("category", category)]);
+                }
+                Client::send(request).await?
+            }
+            Command::Goal { id } => {
+                Client::send(client.request(Method::GET, &["v1", "goals", &id])).await?
+            }
+            Command::AddGoal(args) => {
+                let mut body = args.common.body();
+                body["summary"] = json!(args.summary.unwrap_or_default());
+                body["category"] = json!(args.category.unwrap_or_else(|| "general".into()));
+                body["horizon"] = json!(args.horizon.unwrap_or_else(|| "quarter".into()));
+                body["target_date"] = json!(args.target_date);
+                client.add(Kind::Goal, false, body).await?
+            }
+            Command::Tracking {
+                status,
+                goal_id,
+                q,
+            } => {
+                let mut request = client.request(Method::GET, &["v1", "tracking"]);
+                if let Some(status) = status {
+                    request = request.query(&[("status", status)]);
+                }
+                if let Some(gid) = goal_id {
+                    request = request.query(&[("goal_id", gid)]);
+                }
+                if let Some(q) = q {
+                    request = request.query(&[("q", q)]);
+                }
+                Client::send(request).await?
+            }
+            Command::GetTracking { id, limit, cursor } => {
+                let mut request = client.request(Method::GET, &["v1", "tracking", &id]);
+                if let Some(limit) = limit {
+                    request = request.query(&[("limit", limit)]);
+                }
+                if let Some(cursor) = cursor {
+                    request = request.query(&[("cursor", cursor)]);
+                }
+                Client::send(request).await?
+            }
+            Command::AddTracking(args) => {
+                let mut body = args.common.body();
+                body["background"] = json!(args.background.unwrap_or_default());
+                if let Some(st) = args.state {
+                    body["current_state"] = json!(st);
+                }
+                body["goal_id"] = json!(args.goal_id);
+                body["event_id"] = json!(args.event_id);
+                body["todo_id"] = json!(args.todo_id);
+                body["refs"] = json!(args.refs);
+                client.add(Kind::Tracking, false, body).await?
+            }
+            Command::TrackUpdate(args) => {
+                let mut body = json!({
+                    "current_state": args.state,
+                    "title": args.title,
+                    "description": args.description.unwrap_or_default(),
+                    "source_ref": args.source_ref,
+                });
+                if let Some(eff) = args.effective_at {
+                    let zone = time::zone(&config.timezone)?;
+                    body["effective_at_ms"] = json!(time::parse_in(&eff, &zone)?);
+                }
+                Client::send(
+                    client
+                        .request(Method::POST, &["v1", "tracking", &args.id, "updates"])
+                        .json(&body),
+                )
+                .await?
             }
             Command::AddEvent(args) => {
                 client
@@ -288,15 +474,44 @@ impl Cli {
                         ensure!(!event.has_options(), "event options require --kind event");
                         todo.body(common, &config.timezone)?
                     }
+                    Kind::Goal | Kind::Tracking => {
+                        bail!("proposals are only supported for --kind event or --kind todo")
+                    }
                 };
                 client.add(kind, true, input).await?
             }
-            Command::Confirm(args) => client.action(args, "confirm", None).await?,
-            Command::Dismiss(args) => client.action(args, "dismiss", None).await?,
-            Command::Cancel(args) => client.action(args, "cancel", None).await?,
-            Command::Complete(args) => client.action(args, "complete", Some(Kind::Todo)).await?,
-            Command::Reopen(args) => client.action(args, "reopen", Some(Kind::Todo)).await?,
-            Command::Restore(args) => client.action(args, "restore", Some(Kind::Event)).await?,
+            Command::Confirm(args) => {
+                client
+                    .action(args, "confirm", &[Kind::Event, Kind::Todo])
+                    .await?
+            }
+            Command::Dismiss(args) => {
+                client
+                    .action(args, "dismiss", &[Kind::Event, Kind::Todo])
+                    .await?
+            }
+            Command::Cancel(args) => {
+                client
+                    .action(args, "cancel", &[Kind::Event, Kind::Todo, Kind::Tracking])
+                    .await?
+            }
+            Command::Complete(args) => {
+                client
+                    .action(args, "complete", &[Kind::Todo, Kind::Goal, Kind::Tracking])
+                    .await?
+            }
+            Command::Pause(args) => {
+                client
+                    .action(args, "pause", &[Kind::Goal, Kind::Tracking])
+                    .await?
+            }
+            Command::Archive(args) => client.action(args, "archive", &[Kind::Goal]).await?,
+            Command::Reopen(args) => {
+                client
+                    .action(args, "reopen", &[Kind::Todo, Kind::Goal, Kind::Tracking])
+                    .await?
+            }
+            Command::Restore(args) => client.action(args, "restore", &[Kind::Event]).await?,
             Command::ImportIcs { path, source } => {
                 let input = std::fs::read(path)?;
                 Client::send(
@@ -399,6 +614,8 @@ impl TodoOptions {
             || self.list.is_some()
             || self.parent_id.is_some()
             || self.scheduled_event_id.is_some()
+            || self.goal_id.is_some()
+            || self.tracked_item_id.is_some()
     }
 
     fn body(self, common: CommonArgs, timezone: &str) -> Result<Value> {
@@ -407,6 +624,8 @@ impl TodoOptions {
         value["list_slug"] = json!(self.list.unwrap_or_else(|| "inbox".into()));
         value["parent_id"] = json!(self.parent_id);
         value["scheduled_event_id"] = json!(self.scheduled_event_id);
+        value["goal_id"] = json!(self.goal_id);
+        value["tracked_item_id"] = json!(self.tracked_item_id);
         if let Some(due) = self.due {
             match time::date(&due) {
                 Ok(date) => value["due_date"] = json!(date.to_string()),
@@ -601,28 +820,38 @@ impl Client {
         Self::send(self.request(Method::POST, &path).json(&input)).await
     }
 
-    async fn action(&self, input: ActionArgs, action: &str, fixed: Option<Kind>) -> Result<Value> {
-        if let (Some(fixed), Some(kind)) = (fixed, input.kind) {
-            ensure!(fixed == kind, "invalid --kind for {action}");
+    async fn action(&self, input: ActionArgs, action: &str, allowed: &[Kind]) -> Result<Value> {
+        if let Some(kind) = input.kind {
+            ensure!(allowed.contains(&kind), "invalid --kind for {action}");
         }
-        let kind = fixed.or(input.kind);
-        let (kind, version) = if let (Some(kind), Some(version)) = (kind, input.version) {
+        let (kind, version) = if let (Some(kind), Some(version)) = (input.kind, input.version) {
             (kind, version)
         } else {
-            let kind = kind.unwrap_or(Kind::Event);
-            let response = self
-                .request(Method::GET, &["v1", kind.resource(), &input.id])
-                .send()
-                .await?;
-            let (kind, record) =
-                if fixed.or(input.kind).is_none() && response.status == StatusCode::NOT_FOUND {
-                    (
-                        Kind::Todo,
-                        Self::send(self.request(Method::GET, &["v1", "todos", &input.id])).await?,
-                    )
-                } else {
-                    (kind, Self::decode(response)?)
-                };
+            let candidates: &[Kind] = match input.kind {
+                Some(ref k) => std::slice::from_ref(k),
+                None => allowed,
+            };
+            let mut found = None;
+            let mut last_reply = None;
+            for &candidate in candidates {
+                let reply = self
+                    .request(Method::GET, &["v1", candidate.resource(), &input.id])
+                    .send()
+                    .await?;
+                if reply.status == StatusCode::NOT_FOUND {
+                    last_reply = Some(reply);
+                    continue;
+                }
+                found = Some((candidate, Self::decode(reply)?));
+                break;
+            }
+            let (kind, record) = match found {
+                Some(pair) => pair,
+                None => {
+                    let reply = last_reply.context("no candidate resource for action")?;
+                    return Self::decode(reply);
+                }
+            };
             (
                 kind,
                 input
@@ -631,9 +860,13 @@ impl Client {
                     .context("missing record version")?,
             )
         };
+        let mut body = json!({"version": version});
+        if let Some(reason) = input.reason {
+            body["note"] = json!(reason);
+        }
         Self::send(
             self.request(Method::POST, &["v1", kind.resource(), &input.id, action])
-                .json(&json!({"version":version})),
+                .json(&body),
         )
         .await
     }
@@ -644,6 +877,8 @@ impl Kind {
         match self {
             Self::Event => "events",
             Self::Todo => "todos",
+            Self::Goal => "goals",
+            Self::Tracking => "tracking",
         }
     }
 }

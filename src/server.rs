@@ -5,8 +5,13 @@ use crate::{
     db::{self, Db},
     error::{Error, Result},
     events::{self, Action, Edit, EventQuery, NewEvent},
+    goals::{self, GoalAction, GoalQuery, NewGoal},
     ics, mcp, sync,
     todos::{self, NewTodo, TodoQuery},
+    tracking::{
+        self, DetailQuery, NewTrackedItem, NewTrackedUpdate, SyncTrackedRequest, TrackingAction,
+        TrackingQuery,
+    },
     views::{self, AgendaQuery, ReminderQuery},
     web,
 };
@@ -80,6 +85,14 @@ pub fn router(app: App) -> Router {
         .route("/v1/todos/proposals", post(propose_todo))
         .route("/v1/todos/{id}", get(todo).patch(edit_todo))
         .route("/v1/todos/{id}/{action}", post(todo_action))
+        .route("/v1/goals", get(list_goals).post(add_goal))
+        .route("/v1/goals/{id}", get(goal).patch(edit_goal))
+        .route("/v1/goals/{id}/{action}", post(goal_action))
+        .route("/v1/tracking", get(list_tracking).post(add_tracking))
+        .route("/v1/tracking/sync", post(sync_tracking))
+        .route("/v1/tracking/{id}", get(tracked_item).patch(edit_tracking))
+        .route("/v1/tracking/{id}/updates", post(add_tracking_update))
+        .route("/v1/tracking/{id}/{action}", post(tracking_action))
         .route("/v1/sync", get(changes).post(sync_now))
         .route("/v1/sync/stream", get(change_stream))
         .route(
@@ -392,6 +405,154 @@ async fn todo_action(
         .await?;
     app.sync.changed();
     Ok(Json(todo))
+}
+
+async fn list_goals(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: GoalQuery = query(raw)?;
+    let goals = app
+        .db
+        .run(move |db| db.read(|conn| goals::list(conn, &query)))
+        .await?;
+    Ok(Json(json!({"goals": goals})))
+}
+
+async fn goal(State(app): State<App>, Path(id): Path<String>) -> Result<impl IntoResponse> {
+    Ok(Json(
+        app.db
+            .run(move |db| db.read(|conn| goals::detail(conn, &id)))
+            .await?,
+    ))
+}
+
+async fn add_goal(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(mut input): Input<NewGoal>,
+) -> Result<impl IntoResponse> {
+    input.external_id = input.external_id.or(idempotency(&headers)?);
+    let created = app
+        .db
+        .run(move |db| goals::create(db, input, actor))
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn edit_goal(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Input(input): Input<Edit>,
+) -> Result<impl IntoResponse> {
+    let updated = app.db.run(move |db| goals::edit(db, &id, input)).await?;
+    Ok(Json(updated))
+}
+
+async fn goal_action(
+    State(app): State<App>,
+    Path((id, action)): Path<(String, String)>,
+    Input(input): Input<GoalAction>,
+) -> Result<impl IntoResponse> {
+    let updated = app
+        .db
+        .run(move |db| goals::action(db, &id, &action, input))
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn list_tracking(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let query: TrackingQuery = query(raw)?;
+    let items = app
+        .db
+        .run(move |db| db.read(|conn| tracking::list(conn, &query)))
+        .await?;
+    Ok(Json(json!({"items": items})))
+}
+
+async fn tracked_item(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let query: DetailQuery = query(raw)?;
+    Ok(Json(
+        app.db
+            .run(move |db| db.read(|conn| tracking::detail(conn, &id, query)))
+            .await?,
+    ))
+}
+
+async fn add_tracking(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
+    Input(mut input): Input<NewTrackedItem>,
+) -> Result<impl IntoResponse> {
+    input.external_id = input.external_id.or(idempotency(&headers)?);
+    let created = app
+        .db
+        .run(move |db| tracking::create(db, input, actor))
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn edit_tracking(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Input(input): Input<Edit>,
+) -> Result<impl IntoResponse> {
+    let updated = app.db.run(move |db| tracking::edit(db, &id, input)).await?;
+    Ok(Json(updated))
+}
+
+async fn add_tracking_update(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Input(input): Input<NewTrackedUpdate>,
+) -> Result<impl IntoResponse> {
+    let (item, update, created) = app
+        .db
+        .run(move |db| tracking::append_update(db, &id, input))
+        .await?;
+    let code = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        code,
+        Json(json!({
+            "item": item,
+            "update": update,
+            "deduplicated": !created,
+        })),
+    ))
+}
+
+async fn tracking_action(
+    State(app): State<App>,
+    Path((id, action)): Path<(String, String)>,
+    Input(input): Input<TrackingAction>,
+) -> Result<impl IntoResponse> {
+    let updated = app
+        .db
+        .run(move |db| tracking::action(db, &id, &action, input))
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn sync_tracking(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<SyncTrackedRequest>,
+) -> Result<impl IntoResponse> {
+    let result = app
+        .db
+        .run(move |db| tracking::sync_from_agent(db, input, actor))
+        .await?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

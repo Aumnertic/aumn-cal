@@ -1,5 +1,16 @@
 import { useSyncExternalStore } from "react";
-import type { Connection, EditorState, Ev, Mode, Todo } from "./types";
+import type {
+  Connection,
+  EditorState,
+  Ev,
+  Goal,
+  Mode,
+  SidebarTab,
+  Surface,
+  Todo,
+  TrackedItem,
+  TrackedItemDetail,
+} from "./types";
 import { today, monthStart } from "./time";
 
 export interface Toast {
@@ -24,12 +35,20 @@ export interface CalState {
   loadedKey: string;
   day: string;
   mode: Mode;
+  surface: Surface;
+  sidebarTab: SidebarTab;
   mini: string;
   /** -1 / 1 when the last navigation paged backwards / forwards (drives slide direction) */
   direction: number;
   events: Ev[];
   upcoming: Ev[];
   todos: Todo[];
+  goals: Goal[];
+  trackedItems: TrackedItem[];
+  selectedGoalId: string | null;
+  selectedTrackingId: string | null;
+  trackingDetail: TrackedItemDetail | null;
+  trackingLoading: boolean;
   eventProposals: Ev[];
   todoProposals: Todo[];
   editor: EditorState | null;
@@ -50,11 +69,19 @@ let state: CalState = {
   loadedKey: "",
   day: today(),
   mode: "week",
+  surface: "calendar",
+  sidebarTab: "todos",
   mini: monthStart(today()),
   direction: 0,
   events: [],
   upcoming: [],
   todos: [],
+  goals: [],
+  trackedItems: [],
+  selectedGoalId: null,
+  selectedTrackingId: null,
+  trackingDetail: null,
+  trackingLoading: false,
   eventProposals: [],
   todoProposals: [],
   editor: null,

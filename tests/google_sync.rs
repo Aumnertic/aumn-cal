@@ -1373,3 +1373,83 @@ async fn calendar_title_edits_preserve_google_defaults_and_email_reminders() {
         json!({"useDefault":false,"overrides":[{"method":"popup","minutes":15}]})
     );
 }
+
+#[tokio::test]
+async fn google_tasks_phone_completion_and_deletion_touch_linked_goal_sync_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    let (google, fake, _remote) = fake_google(&temp).await;
+    token(&google, true);
+    let local = service(google, Db::open(":memory:".as_ref()).unwrap()).await;
+
+    let goal = local
+        .post("v1/goals", json!({"title": "同步联动目标", "horizon": "quarter"}))
+        .await;
+    let gid = goal["id"].as_str().unwrap();
+
+    let todo = local
+        .post("v1/todos", json!({"title": "手机勾选待办", "goal_id": gid}))
+        .await;
+    let tid = todo["id"].as_str().unwrap();
+    wait_for(|| local.pending() == 0, Duration::from_secs(3)).await;
+
+    let cursor_before_complete = local.get("v1/sync?updated_since_ms=0").await["cursor_ms"]
+        .as_i64()
+        .unwrap();
+
+    // 1. Complete the todo on Google Tasks (phone side) -> `/v1/sync` delta must include `gid` at 100%!
+    {
+        let mut state = fake.lock().unwrap();
+        let remote_task = state.tasks.values_mut().next().unwrap();
+        remote_task["status"] = json!("completed");
+        remote_task["completed"] = json!(time::text(db::now_ms()).unwrap());
+        remote_task["updated"] = json!(time::text(db::now_ms()).unwrap());
+        remote_task["etag"] = json!("phone-done-etag");
+    }
+    local.post("v1/sync", json!({})).await;
+    wait_for(
+        || {
+            local
+                .db
+                .read(|conn| Ok(aumn_cal::todos::Todo::get(conn, tid)?.status == "done"))
+                .unwrap()
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+
+    let delta_complete = local
+        .get(&format!("v1/sync?updated_since_ms={cursor_before_complete}"))
+        .await;
+    assert_eq!(delta_complete["goals"][0]["id"], gid);
+    assert_eq!(delta_complete["goals"][0]["stats"]["todos_done"], 1);
+    assert_eq!(delta_complete["goals"][0]["stats"]["computed_progress_pct"], 100);
+
+    let cursor_before_delete = delta_complete["cursor_ms"].as_i64().unwrap();
+
+    // 2. Delete the todo on Google Tasks -> `/v1/sync` delta must include `gid` back at 0/0 (0%)!
+    {
+        let mut state = fake.lock().unwrap();
+        let remote_task = state.tasks.values_mut().next().unwrap();
+        remote_task["deleted"] = json!(true);
+        remote_task["updated"] = json!(time::text(db::now_ms()).unwrap());
+        remote_task["etag"] = json!("phone-deleted-etag");
+    }
+    local.post("v1/sync", json!({})).await;
+    wait_for(
+        || {
+            local
+                .db
+                .read(|conn| Ok(aumn_cal::todos::Todo::get(conn, tid)?.status == "cancelled"))
+                .unwrap()
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+
+    let delta_delete = local
+        .get(&format!("v1/sync?updated_since_ms={cursor_before_delete}"))
+        .await;
+    assert_eq!(delta_delete["goals"][0]["id"], gid);
+    assert_eq!(delta_delete["goals"][0]["stats"]["todos_total"], 0);
+    assert_eq!(delta_delete["goals"][0]["stats"]["computed_progress_pct"], 0);
+}

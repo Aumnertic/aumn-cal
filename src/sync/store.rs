@@ -499,6 +499,11 @@ pub fn cancelled(tx: &Transaction<'_>, binding: &Binding) -> Result<()> {
             todo.completed_at_ms = None;
             todo.advance(tx)?;
             todo.save(tx)?;
+            crate::tracking::touch_goal_if_some(
+                tx,
+                todo.fields.goal_id.as_deref(),
+                todo.updated_at_ms,
+            )?;
             for mut child in crate::todos::children(tx, &todo.id)? {
                 child.fields.parent_id = None;
                 child.advance(tx)?;
