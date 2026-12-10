@@ -5,9 +5,7 @@ import {
   goToday,
   logout,
   openEventEditor,
-  openGoalEditor,
   openTodoEditor,
-  openTrackingEditor,
   setMode,
   setSurface,
   step,
@@ -77,22 +75,26 @@ function useShortcuts() {
       m: () => setMode("month"),
       k: () => setSurface("tracking"),
       g: () => setSurface("goals"),
-      n: () => {
-        const s = getState().surface;
-        if (s === "goals") openGoalEditor(null);
-        else if (s === "tracking") openTrackingEditor(null);
-        else if (s === "todos") openTodoEditor(null);
-        else void openEventEditor(null);
-      },
       c: () => openTodoEditor(null),
-      escape: () => setState({ card: null, inboxOpen: false }),
+      escape: () => setState({ card: null, inboxOpen: false, selectedTodoId: null }),
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      const { authenticated, editor } = getState();
+      const { authenticated, editor, surface } = getState();
       if (!authenticated || editor) return;
       if ((e.target as Element).closest?.("input, textarea, select, [contenteditable]")) return;
-      const action = keys[e.key.toLowerCase()];
+      const key = e.key.toLowerCase();
+      if (key === "n") {
+        if (surface === "calendar") {
+          e.preventDefault();
+          void openEventEditor(null);
+        } else if (surface === "todos") {
+          e.preventDefault();
+          openTodoEditor(null);
+        }
+        return;
+      }
+      const action = keys[key];
       if (!action) return;
       e.preventDefault();
       action();

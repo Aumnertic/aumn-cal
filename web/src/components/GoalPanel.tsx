@@ -1,36 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { setState, useCal } from "../store";
-import {
-  addGoalMilestone,
-  inspectGoal,
-  inspectTracking,
-  openGoalEditor,
-  openTodoEditor,
-  quickAddTodo,
-  quickAddTracking,
-  removeGoalMilestone,
-  toggleGoalMilestone,
-  toggleTodo,
-  transitionGoal,
-} from "../actions";
-import { dayLabel, dueLabel, today } from "../time";
-import type { Goal } from "../types";
+import { inspectGoal, inspectTodo, inspectTracking } from "../actions";
+import { dayLabel, dueLabel, localParts, relativeDay, today } from "../time";
+import type { Goal, Todo } from "../types";
 import { CATEGORY_LABEL, HORIZONS, HORIZON_LABEL, PRIORITY_LABEL } from "./categories";
-import { Checkbox } from "./Checkbox";
-import {
-  Archive,
-  ArrowUpRight,
-  Check,
-  Edit,
-  Flag,
-  Pause,
-  Plus,
-  Reopen,
-  Target,
-  Timeline,
-  Trash,
-} from "./Icons";
+import { ArrowUpRight, Check, Flag, Search, Target, Timeline } from "./Icons";
 
 const GOAL_STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "active", label: "进行中" },
@@ -47,9 +22,15 @@ const GOAL_STATUS_TEXT: Record<string, string> = {
   archived: "已归档",
 };
 
+const GOAL_REASON_LABEL: Record<string, string> = {
+  completed: "达成说明",
+  paused: "暂停原因",
+  archived: "归档说明",
+};
+
 function targetCountdown(targetDate: string | null, status: string) {
   if (!targetDate) return "";
-  if (status === "completed") return `目标日 ${dayLabel(targetDate)}`;
+  if (status === "completed" || status === "archived") return `目标日 ${dayLabel(targetDate)}`;
   const nowDay = today();
   const diff = Math.round(
     (Date.parse(`${targetDate}T00:00:00Z`) - Date.parse(`${nowDay}T00:00:00Z`)) / 86_400_000,
@@ -59,19 +40,23 @@ function targetCountdown(targetDate: string | null, status: string) {
   return `${dayLabel(targetDate)} · 超期 ${Math.abs(diff)} 天`;
 }
 
+function goalSearchHaystack(g: Goal) {
+  const ms = g.milestones.map((m) => m.title).join("\n");
+  return `${g.title}\n${g.summary}\n${g.status_reason ?? ""}\n${ms}\n${g.id}`.toLowerCase();
+}
+
 export function GoalPanel() {
   const goals = useCal((s) => s.goals);
   const todos = useCal((s) => s.todos);
+  const todoProposals = useCal((s) => s.todoProposals);
   const trackedItems = useCal((s) => s.trackedItems);
   const selectedId = useCal((s) => s.selectedGoalId);
 
   const [statusFilter, setStatusFilter] = useState<string>("active");
   const [horizonFilter, setHorizonFilter] = useState<string>("all");
-  const [msTitle, setMsTitle] = useState("");
-  const [msDate, setMsDate] = useState("");
-  const [newTrackTitle, setNewTrackTitle] = useState("");
-  const [newTodoTitle, setNewTodoTitle] = useState("");
+  const [query, setQuery] = useState("");
   const syncedGoalIdRef = useRef<string | null>(null);
+  const detailScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!selectedId || syncedGoalIdRef.current === selectedId) return;
@@ -84,14 +69,20 @@ export function GoalPanel() {
     if (horizonFilter !== "all" && target.horizon !== horizonFilter) {
       setHorizonFilter("all");
     }
-  }, [selectedId, goals, statusFilter, horizonFilter]);
+    if (query.trim() && !goalSearchHaystack(target).includes(query.trim().toLowerCase())) {
+      setQuery("");
+    }
+  }, [selectedId, goals, statusFilter, horizonFilter, query]);
 
-  const applyFilters = (nextStatus: string, nextHorizon: string) => {
+  const applyFilters = (nextStatus: string, nextHorizon: string, nextQuery: string) => {
     setStatusFilter(nextStatus);
     setHorizonFilter(nextHorizon);
+    setQuery(nextQuery);
+    const q = nextQuery.trim().toLowerCase();
     const matching = goals.filter((g) => {
       if (nextStatus !== "all" && g.status !== nextStatus) return false;
       if (nextHorizon !== "all" && g.horizon !== nextHorizon) return false;
+      if (q && !goalSearchHaystack(g).includes(q)) return false;
       return true;
     });
     if (!matching.some((g) => g.id === selectedId)) {
@@ -102,21 +93,35 @@ export function GoalPanel() {
   };
 
   const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return goals.filter((g) => {
       if (statusFilter !== "all" && g.status !== statusFilter) return false;
       if (horizonFilter !== "all" && g.horizon !== horizonFilter) return false;
+      if (q && !goalSearchHaystack(g).includes(q)) return false;
       return true;
     });
-  }, [goals, statusFilter, horizonFilter]);
+  }, [goals, statusFilter, horizonFilter, query]);
 
   const activeGoal: Goal | null = useMemo(() => {
     return (selectedId ? goals.find((g) => g.id === selectedId) : null) ?? filtered[0] ?? null;
   }, [goals, filtered, selectedId]);
 
+  useEffect(() => {
+    detailScrollRef.current?.scrollTo({ top: 0 });
+  }, [activeGoal?.id]);
+
   const linkedTodos = useMemo(() => {
     if (!activeGoal) return [];
-    return todos.filter((t) => t.goal_id === activeGoal.id);
-  }, [todos, activeGoal]);
+    const merged: Todo[] = [];
+    const seen = new Set<string>();
+    for (const t of [...todoProposals, ...todos]) {
+      if (t.goal_id === activeGoal.id && !seen.has(t.id)) {
+        seen.add(t.id);
+        merged.push(t);
+      }
+    }
+    return merged;
+  }, [todos, todoProposals, activeGoal]);
 
   const linkedTracking = useMemo(() => {
     if (!activeGoal) return [];
@@ -145,33 +150,13 @@ export function GoalPanel() {
     };
   }, [goals]);
 
-  const handleAddMilestone = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeGoal || !msTitle.trim()) return;
-    if (await addGoalMilestone(activeGoal, msTitle, msDate || undefined)) {
-      setMsTitle("");
-      setMsDate("");
-    }
-  };
-
-  const handleAddLinkedTrack = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeGoal || !newTrackTitle.trim()) return;
-    if (await quickAddTracking(newTrackTitle, { goal_id: activeGoal.id })) {
-      setNewTrackTitle("");
-    }
-  };
-
-  const handleAddLinkedTodo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeGoal || !newTodoTitle.trim()) return;
-    if (await quickAddTodo(newTodoTitle, { goal_id: activeGoal.id })) {
-      setNewTodoTitle("");
-    }
-  };
+  const nowDay = today();
+  const updatedStamp = activeGoal ? localParts(activeGoal.updated_at_ms) : null;
+  const completedStamp =
+    activeGoal?.completed_at_ms != null ? localParts(activeGoal.completed_at_ms) : null;
 
   return (
-    <section className="workspace-panel goal-board" aria-label="目标面板">
+    <section className="workspace-panel goal-board" aria-label="目标态势看板">
       <aside className="board-list-col">
         <header className="board-col-head">
           <div className="goal-rollup-strip">
@@ -188,6 +173,25 @@ export function GoalPanel() {
               <span>已达成</span>
             </div>
           </div>
+          <div className="search-box">
+            <Search />
+            <input
+              value={query}
+              onChange={(e) => applyFilters(statusFilter, horizonFilter, e.target.value)}
+              placeholder="搜索目标、说明或里程碑…"
+              aria-label="搜索目标"
+            />
+            {query && (
+              <button
+                type="button"
+                className="clear-btn"
+                onClick={() => applyFilters(statusFilter, horizonFilter, "")}
+                aria-label="清除搜索"
+              >
+                ×
+              </button>
+            )}
+          </div>
           <div className="filter-pills" role="tablist" aria-label="目标状态筛选">
             {GOAL_STATUS_FILTERS.map((f) => (
               <button
@@ -195,7 +199,7 @@ export function GoalPanel() {
                 type="button"
                 className="mini-pill"
                 aria-selected={statusFilter === f.value}
-                onClick={() => applyFilters(f.value, horizonFilter)}
+                onClick={() => applyFilters(f.value, horizonFilter, query)}
               >
                 {f.label}
                 <span>{summary.counts[f.value as keyof typeof summary.counts] ?? 0}</span>
@@ -206,7 +210,7 @@ export function GoalPanel() {
             className="goal-select"
             aria-label="按时间维度筛选"
             value={horizonFilter}
-            onChange={(e) => applyFilters(statusFilter, e.target.value)}
+            onChange={(e) => applyFilters(statusFilter, e.target.value, query)}
           >
             <option value="all">全部周期维度</option>
             {HORIZONS.map((h) => (
@@ -221,10 +225,8 @@ export function GoalPanel() {
           {filtered.length === 0 ? (
             <div className="board-empty-list">
               <Target />
-              <p>当前筛选下暂无目标</p>
-              <button type="button" className="btn ghost sm" onClick={() => openGoalEditor(null)}>
-                <Plus />新建目标
-              </button>
+              <p>{query ? "没有匹配的目标" : "当前筛选下暂无目标"}</p>
+              {goals.length === 0 && <small>可在对话中让 Agent 创建或拆解阶段目标</small>}
             </div>
           ) : (
             <ul className="board-cards">
@@ -246,6 +248,11 @@ export function GoalPanel() {
                           <i />
                           {CATEGORY_LABEL[goal.category] ?? "目标"} · {HORIZON_LABEL[goal.horizon] ?? goal.horizon}
                         </span>
+                        {(statusFilter === "all" || goal.status !== "active") && (
+                          <span className="status-pill" data-status={goal.status}>
+                            {GOAL_STATUS_TEXT[goal.status] ?? goal.status}
+                          </span>
+                        )}
                         <span className="bcard-pct">{pct}%</span>
                       </div>
                       <h3 className="bcard-title">{goal.title}</h3>
@@ -273,24 +280,18 @@ export function GoalPanel() {
             <Target />
             {goals.length === 0 ? (
               <>
-                <h2>目标与关键进展面板</h2>
-                <p>把阶段目标拆解为里程碑、长期跟踪事项与日常待办，自动汇总整体推进度。</p>
-                <button type="button" className="btn primary" onClick={() => openGoalEditor(null)}>
-                  <Plus />设定第一个目标
-                </button>
+                <h2>目标与关键进展看板</h2>
+                <p>汇总阶段目标、关键里程碑、关联跟踪事项与日常待办的整体推进态势。可在对话中让 Agent 创建或更新目标。</p>
               </>
             ) : (
               <>
-                <h2>当前筛选下暂无目标</h2>
-                <p>可切换左侧状态或时间周期维度查看已有目标，或新建一个阶段目标。</p>
-                <button type="button" className="btn ghost" onClick={() => openGoalEditor(null)}>
-                  <Plus />新建目标
-                </button>
+                <h2>{query ? "没有匹配的目标" : "当前筛选下暂无目标"}</h2>
+                <p>可切换左侧状态、时间周期维度或清除搜索条件查看已有目标。</p>
               </>
             )}
           </div>
         ) : (
-          <div className="detail-scroll" data-category={activeGoal.category}>
+          <div className="detail-scroll" ref={detailScrollRef} data-category={activeGoal.category}>
             <header className="detail-head">
               <div className="detail-badges">
                 <span className="status-pill" data-status={activeGoal.status}>
@@ -305,76 +306,37 @@ export function GoalPanel() {
                 {activeGoal.target_date && (
                   <span className="meta-tag">{targetCountdown(activeGoal.target_date, activeGoal.status)}</span>
                 )}
+                {activeGoal.source === "agent" && <span className="meta-tag agent">Agent 同步</span>}
+                {activeGoal.source_ref && (
+                  <span className="meta-tag" title="来源引用">
+                    {activeGoal.source_ref}
+                  </span>
+                )}
+                <span className="meta-id" title="目标 ID">{activeGoal.id}</span>
               </div>
 
               <div className="detail-title-row">
                 <h2>{activeGoal.title}</h2>
-                <div className="detail-actions">
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    onClick={() => openGoalEditor(activeGoal)}
-                  >
-                    <Edit />编辑
-                  </button>
-                  {activeGoal.status === "active" && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        onClick={() => void transitionGoal(activeGoal, "pause")}
-                      >
-                        <Pause />暂停
-                      </button>
-                      <button
-                        type="button"
-                        className="btn primary sm"
-                        onClick={() => void transitionGoal(activeGoal, "complete")}
-                      >
-                        <Check />标记达成
-                      </button>
-                    </>
-                  )}
-                  {activeGoal.status === "paused" && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        onClick={() => void transitionGoal(activeGoal, "reopen")}
-                      >
-                        <Reopen />继续推进
-                      </button>
-                      <button
-                        type="button"
-                        className="btn primary sm"
-                        onClick={() => void transitionGoal(activeGoal, "complete")}
-                      >
-                        <Check />标记达成
-                      </button>
-                    </>
-                  )}
-                  {(activeGoal.status === "completed" || activeGoal.status === "archived") && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void transitionGoal(activeGoal, "reopen")}
-                    >
-                      <Reopen />重新激活
-                    </button>
-                  )}
-                  {activeGoal.status !== "archived" && (
-                    <button
-                      type="button"
-                      className="icon-btn sm"
-                      title="归档目标"
-                      aria-label="归档目标"
-                      onClick={() => void transitionGoal(activeGoal, "archive")}
-                    >
-                      <Archive />
-                    </button>
-                  )}
-                </div>
+                {updatedStamp && (
+                  <span className="detail-updated">
+                    更新于 {relativeDay(updatedStamp.date)} {updatedStamp.time}
+                  </span>
+                )}
               </div>
+
+              {(activeGoal.status_reason || completedStamp) && (
+                <div className="status-reason-box" data-status={activeGoal.status}>
+                  <span className="reason-label">
+                    {GOAL_REASON_LABEL[activeGoal.status] ?? "状态备注"}
+                  </span>
+                  <div className="reason-body">
+                    {activeGoal.status_reason && <p>{activeGoal.status_reason}</p>}
+                    {completedStamp && (
+                      <small>达成时间：{completedStamp.date} {completedStamp.time}</small>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {activeGoal.summary && <p className="goal-summary-text">{activeGoal.summary}</p>}
 
@@ -382,7 +344,7 @@ export function GoalPanel() {
                 <div className="gp-top">
                   <div>
                     <span className="gp-label">
-                      综合推进度{activeGoal.progress_pct !== null ? "（手动指定）" : "（自动汇总）"}
+                      综合推进度{activeGoal.progress_pct !== null ? "（指定进度）" : "（自动汇总）"}
                     </span>
                     <strong className="gp-number">{activeGoal.stats.computed_progress_pct}%</strong>
                   </div>
@@ -416,49 +378,33 @@ export function GoalPanel() {
                   </span>
                 </h3>
               </div>
-              {activeGoal.milestones.length > 0 && (
+              {activeGoal.milestones.length === 0 ? (
+                <p className="section-empty">暂未拆解里程碑节点</p>
+              ) : (
                 <ul className="milestone-list">
-                  {activeGoal.milestones.map((ms) => (
-                    <li key={ms.id} className="milestone-row" data-done={ms.done}>
-                      <Checkbox
-                        checked={ms.done}
-                        onChange={() => void toggleGoalMilestone(activeGoal, ms.id)}
-                        label={ms.done ? `取消完成 ${ms.title}` : `完成里程碑 ${ms.title}`}
-                      />
-                      <span className="ms-title">{ms.title}</span>
-                      {ms.target_date && <span className="ms-date">{dayLabel(ms.target_date)}</span>}
-                      <button
-                        type="button"
-                        className="row-delete"
-                        aria-label={`移除里程碑 ${ms.title}`}
-                        onClick={() => void removeGoalMilestone(activeGoal, ms.id)}
-                      >
-                        <Trash />
-                      </button>
-                    </li>
-                  ))}
+                  {activeGoal.milestones.map((ms) => {
+                    const overdue = Boolean(!ms.done && ms.target_date && ms.target_date < nowDay);
+                    return (
+                      <li key={ms.id} className="milestone-row" data-done={ms.done}>
+                        <span
+                          className="ro-check"
+                          data-done={ms.done}
+                          aria-label={ms.done ? "已完成" : "未完成"}
+                        >
+                          {ms.done && <Check />}
+                        </span>
+                        <span className="ms-title">{ms.title}</span>
+                        {ms.target_date && (
+                          <span className="ms-date" data-overdue={overdue || undefined}>
+                            {dayLabel(ms.target_date)}
+                            {overdue ? " · 超期" : ""}
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
-              <form className="inline-add-row milestone-add" onSubmit={handleAddMilestone}>
-                <Plus />
-                <input
-                  value={msTitle}
-                  onChange={(e) => setMsTitle(e.target.value)}
-                  placeholder="添加关键节点或验收里程碑…"
-                  aria-label="新里程碑标题"
-                />
-                <input
-                  type="date"
-                  value={msDate}
-                  onChange={(e) => setMsDate(e.target.value)}
-                  aria-label="里程碑目标日期"
-                />
-                {msTitle.trim() && (
-                  <button type="submit" className="btn ghost sm">
-                    添加
-                  </button>
-                )}
-              </form>
             </section>
 
             <section className="detail-section">
@@ -470,7 +416,9 @@ export function GoalPanel() {
                   </span>
                 </h3>
               </div>
-              {linkedTracking.length > 0 && (
+              {linkedTracking.length === 0 ? (
+                <p className="section-empty">暂无关联的跟踪事项</p>
+              ) : (
                 <ul className="goal-linked-tracks">
                   {linkedTracking.map((item) => (
                     <li key={item.id}>
@@ -492,54 +440,57 @@ export function GoalPanel() {
                   ))}
                 </ul>
               )}
-              <form className="inline-add-row" onSubmit={handleAddLinkedTrack}>
-                <Plus />
-                <input
-                  value={newTrackTitle}
-                  onChange={(e) => setNewTrackTitle(e.target.value)}
-                  placeholder="在该目标下建立新的跟踪事项，回车保存…"
-                />
-              </form>
             </section>
 
             <section className="detail-section">
               <div className="section-head">
                 <h3>
-                  关联待办清单
+                  <Check /> 关联待办清单
                   <span>
                     {activeGoal.stats.todos_done}/{activeGoal.stats.todos_total}
                   </span>
                 </h3>
               </div>
-              {linkedTodos.length > 0 && (
+              {linkedTodos.length === 0 ? (
+                <p className="section-empty">暂无关联的待办事项</p>
+              ) : (
                 <ul className="linked-todo-list">
                   {linkedTodos.map((t) => {
                     const done = t.status === "done";
+                    const tentative = t.status === "tentative";
                     const dl = dueLabel(t);
                     return (
-                      <li key={t.id} className="linked-todo-row" data-done={done}>
-                        <Checkbox
-                          checked={done}
-                          onChange={() => toggleTodo(t)}
-                          label={done ? `重开 ${t.title}` : `完成 ${t.title}`}
-                        />
-                        <button type="button" className="linked-todo-title" onClick={() => openTodoEditor(t)}>
-                          <span>{t.title}</span>
-                          {dl && <small>{dl}</small>}
+                      <li key={t.id}>
+                        <button
+                          type="button"
+                          className="linked-todo-nav"
+                          data-done={done}
+                          onClick={() => inspectTodo(t.id)}
+                        >
+                          {tentative ? (
+                            <span className="proposal-ring" aria-label="待确认提案" />
+                          ) : (
+                            <span
+                              className="ro-check"
+                              data-done={done}
+                              aria-label={done ? "已完成" : "待办"}
+                            >
+                              {done && <Check />}
+                            </span>
+                          )}
+                          {t.priority >= 3 && !done && <span className="prio-badge urgent">紧急</span>}
+                          {tentative && <span className="prio-badge proposal">待确认</span>}
+                          <span className="linked-todo-name">{t.title}</span>
+                          {dl && <small className="linked-todo-due">{dl}</small>}
+                          <span className="gtr-jump">
+                            定位待办 <ArrowUpRight />
+                          </span>
                         </button>
                       </li>
                     );
                   })}
                 </ul>
               )}
-              <form className="inline-add-row" onSubmit={handleAddLinkedTodo}>
-                <Plus />
-                <input
-                  value={newTodoTitle}
-                  onChange={(e) => setNewTodoTitle(e.target.value)}
-                  placeholder="添加归属该目标的具体待办，回车保存…"
-                />
-              </form>
             </section>
           </div>
         )}

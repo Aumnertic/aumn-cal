@@ -5,9 +5,7 @@ import {
   actOnProposal,
   goToday,
   openEventEditor,
-  openGoalEditor,
   openTodoEditor,
-  openTrackingEditor,
   selectDay,
   setMode,
   setSurface,
@@ -131,30 +129,15 @@ export function Toolbar() {
   const activeGoals = useCal((s) => s.goals.filter((g) => g.status === "active").length);
 
   const activeView = surface === "calendar" ? mode : surface;
+  const canCreate = surface === "calendar" || surface === "todos";
 
   const handleCreate = () => {
-    if (surface === "goals") openGoalEditor(null);
-    else if (surface === "tracking") openTrackingEditor(null);
-    else if (surface === "todos") openTodoEditor(null);
-    else void openEventEditor(null);
+    if (surface === "todos") openTodoEditor(null);
+    else if (surface === "calendar") void openEventEditor(null);
   };
 
-  const createLabel =
-    surface === "goals"
-      ? "新建目标"
-      : surface === "tracking"
-      ? "新建跟踪"
-      : surface === "todos"
-      ? "新建待办"
-      : "新建";
-  const createTitle =
-    surface === "goals"
-      ? "新建目标"
-      : surface === "tracking"
-      ? "新建跟踪事项"
-      : surface === "todos"
-      ? "新建待办 (C)"
-      : "新建日程 (N)";
+  const createLabel = surface === "todos" ? "新建待办" : "新建";
+  const createTitle = surface === "todos" ? "新建待办 (C)" : "新建日程 (N)";
 
   return (
     <header className="toolbar">
@@ -183,7 +166,7 @@ export function Toolbar() {
               <span>事项跟踪</span>
               <small>Tracking</small>
             </h1>
-            <span className="toolbar-range">开放问题账本与进展时间线</span>
+            <span className="toolbar-range">开放问题态势与进展时间线 · 由 Agent 同步维护</span>
           </>
         ) : (
           <>
@@ -191,7 +174,7 @@ export function Toolbar() {
               <span>目标面板</span>
               <small>Goals</small>
             </h1>
-            <span className="toolbar-range">长期目标、关键里程碑与推进度汇总</span>
+            <span className="toolbar-range">长期目标、关键里程碑与推进态势 · 由 Agent 同步维护</span>
           </>
         )}
       </div>
@@ -277,15 +260,17 @@ export function Toolbar() {
             </span>
           </button>
         </div>
-        <button
-          type="button"
-          className="btn primary"
-          disabled={!authenticated}
-          onClick={handleCreate}
-          title={createTitle}
-        >
-          <Plus />{createLabel}
-        </button>
+        {canCreate && (
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!authenticated}
+            onClick={handleCreate}
+            title={createTitle}
+          >
+            <Plus />{createLabel}
+          </button>
+        )}
       </div>
     </header>
   );

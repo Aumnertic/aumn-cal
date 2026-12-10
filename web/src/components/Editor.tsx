@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { getState, useCal } from "../store";
-import { cancelEvent, closeEditor, deleteTodo, submitEditor, transitionGoal, transitionTracking } from "../actions";
+import { cancelEvent, closeEditor, deleteTodo, submitEditor } from "../actions";
 import { requestKey } from "../api";
 import { addDays, getZone, instant, localParts } from "../time";
-import type { CalEvent, Category, EditorState, Goal, Horizon, Todo, TrackedItem } from "../types";
-import { CATEGORIES, HORIZONS, PRIORITIES } from "./categories";
+import type { CalEvent, Category, EditorState, Todo } from "../types";
+import { CATEGORIES, PRIORITIES } from "./categories";
 import { Close, Trash } from "./Icons";
 
 interface EventForm {
@@ -23,26 +23,6 @@ interface TodoForm {
   trackedItemId: string;
   priority: number;
   notes: string;
-}
-interface GoalForm {
-  title: string;
-  category: Category;
-  horizon: Horizon;
-  targetDate: string;
-  priority: number;
-  progressMode: "auto" | "manual";
-  progressPct: number;
-  summary: string;
-}
-interface TrackingForm {
-  title: string;
-  currentState: string;
-  background: string;
-  priority: number;
-  goalId: string;
-  eventId: string;
-  todoId: string;
-  refsText: string;
 }
 
 const stamp = (date: string, time: string) => Date.parse(`${date}T${time || "00:00"}:00Z`);
@@ -82,34 +62,6 @@ function initialTodo(editor: Extract<EditorState, { kind: "todo" }>): TodoForm {
     trackedItemId: item?.tracked_item_id ?? draft?.tracked_item_id ?? "",
     priority: item?.priority ?? draft?.priority ?? 2,
     notes: item?.notes ?? "",
-  };
-}
-
-function initialGoal(editor: Extract<EditorState, { kind: "goal" }>): GoalForm {
-  const { item, draft } = editor;
-  return {
-    title: item?.title ?? "",
-    category: (item?.category ?? draft?.category ?? "general") as Category,
-    horizon: (item?.horizon ?? draft?.horizon ?? "quarter") as Horizon,
-    targetDate: item?.target_date ?? draft?.target_date ?? "",
-    priority: item?.priority ?? 2,
-    progressMode: item?.progress_pct != null ? "manual" : "auto",
-    progressPct: item?.progress_pct ?? item?.stats.computed_progress_pct ?? 0,
-    summary: item?.summary ?? "",
-  };
-}
-
-function initialTracking(editor: Extract<EditorState, { kind: "tracking" }>): TrackingForm {
-  const { item, draft } = editor;
-  return {
-    title: item?.title ?? "",
-    currentState: item?.current_state ?? "",
-    background: item?.background ?? "",
-    priority: item?.priority ?? 2,
-    goalId: item?.goal_id ?? draft?.goal_id ?? "",
-    eventId: item?.event_id ?? draft?.event_id ?? "",
-    todoId: item?.todo_id ?? draft?.todo_id ?? "",
-    refsText: item?.refs.join("\n") ?? "",
   };
 }
 
@@ -161,57 +113,14 @@ function todoBody(form: TodoForm, item: Todo | null) {
   return body;
 }
 
-function goalBody(form: GoalForm, item: Goal | null) {
-  const title = form.title.trim();
-  if (!title) throw new Error("请输入目标标题。");
-  const body: Record<string, unknown> = {
-    title,
-    category: form.category,
-    horizon: form.horizon,
-    target_date: form.targetDate || null,
-    priority: form.priority,
-    progress_pct: form.progressMode === "manual" ? Math.max(0, Math.min(100, Math.round(form.progressPct))) : null,
-    summary: form.summary,
-  };
-  if (item) body.version = item.version;
-  return body;
-}
-
-function trackingBody(form: TrackingForm, item: TrackedItem | null) {
-  const title = form.title.trim();
-  if (!title) throw new Error("请输入跟踪事项标题。");
-  const refs = form.refsText
-    .split(/\r?\n|,/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const body: Record<string, unknown> = {
-    title,
-    background: form.background,
-    priority: form.priority,
-    goal_id: form.goalId || null,
-    event_id: form.eventId || null,
-    todo_id: form.todoId || null,
-    refs,
-  };
-  if (item) {
-    body.version = item.version;
-  } else if (form.currentState.trim()) {
-    body.current_state = form.currentState.trim();
-  }
-  return body;
-}
-
 function EditorBody({ editor }: { editor: EditorState }) {
   const goals = useCal((s) => s.goals);
   const todos = useCal((s) => s.todos);
   const trackedItems = useCal((s) => s.trackedItems);
-  const events = useCal((s) => s.events);
 
   const initial = useMemo(() => (editor.kind === "event" ? initialEvent(editor) : null), [editor]);
   const [ev, setEv] = useState<EventForm | null>(initial?.form ?? null);
   const [todo, setTodo] = useState<TodoForm | null>(editor.kind === "todo" ? initialTodo(editor) : null);
-  const [goal, setGoal] = useState<GoalForm | null>(editor.kind === "goal" ? initialGoal(editor) : null);
-  const [trk, setTrk] = useState<TrackingForm | null>(editor.kind === "tracking" ? initialTracking(editor) : null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const keyRef = useRef<{ body: string; key: string } | null>(null);
@@ -224,11 +133,7 @@ function EditorBody({ editor }: { editor: EditorState }) {
   const heading =
     editor.kind === "event"
       ? confirming ? "修改并确认" : item ? (item as CalEvent).rrule ? "编辑重复日程" : "编辑日程" : "新建日程"
-      : editor.kind === "todo"
-      ? item ? "编辑待办" : "新建待办"
-      : editor.kind === "goal"
-      ? item ? "编辑目标" : "设定新目标"
-      : item ? "编辑跟踪事项" : "建立跟踪事项";
+      : item ? "编辑待办" : "新建待办";
 
   const hasSubtasks = useMemo(
     () => Boolean(editor.kind === "todo" && item && todos.some((t) => t.parent_id === item.id)),
@@ -246,14 +151,15 @@ function EditorBody({ editor }: { editor: EditorState }) {
     );
   }, [todos, todo?.listSlug, todo?.parentId, item?.id]);
 
-  const uniqueEvents = useMemo(() => {
-    const seen = new Set<string>();
-    return events.filter((e) => {
-      if (seen.has(e.id)) return false;
-      seen.add(e.id);
-      return true;
-    });
-  }, [events]);
+  const selectableGoals = useMemo(
+    () => goals.filter((g) => g.status !== "archived" || g.id === todo?.goalId),
+    [goals, todo?.goalId],
+  );
+
+  const selectableTracks = useMemo(
+    () => trackedItems.filter((t) => t.status !== "cancelled" || t.id === todo?.trackedItemId),
+    [trackedItems, todo?.trackedItemId],
+  );
 
   const setStart = (patch: Partial<EventForm>) => setEv((form) => {
     if (!form) return form;
@@ -278,11 +184,7 @@ function EditorBody({ editor }: { editor: EditorState }) {
       body =
         editor.kind === "event"
           ? eventBody(ev!, item as CalEvent | null, initial!.zone)
-          : editor.kind === "todo"
-          ? todoBody(todo!, item as Todo | null)
-          : editor.kind === "goal"
-          ? goalBody(goal!, item as Goal | null)
-          : trackingBody(trk!, item as TrackedItem | null);
+          : todoBody(todo!, item as Todo | null);
     } catch (err) {
       setError((err as Error).message);
       return;
@@ -295,14 +197,11 @@ function EditorBody({ editor }: { editor: EditorState }) {
     if (message) setError(message);
   };
 
-  const titleValue =
-    editor.kind === "event" ? ev!.title : editor.kind === "todo" ? todo!.title : editor.kind === "goal" ? goal!.title : trk!.title;
+  const titleValue = editor.kind === "event" ? ev!.title : todo!.title;
 
   const setTitle = (val: string) => {
     if (editor.kind === "event") setEv({ ...ev!, title: val });
-    else if (editor.kind === "todo") setTodo({ ...todo!, title: val });
-    else if (editor.kind === "goal") setGoal({ ...goal!, title: val });
-    else setTrk({ ...trk!, title: val });
+    else setTodo({ ...todo!, title: val });
   };
 
   return (
@@ -322,15 +221,7 @@ function EditorBody({ editor }: { editor: EditorState }) {
         <input
           ref={titleRef}
           className="title-input"
-          placeholder={
-            editor.kind === "event"
-              ? "日程标题"
-              : editor.kind === "todo"
-              ? "要做什么？"
-              : editor.kind === "goal"
-              ? "想要达成什么目标？"
-              : "要持续跟进什么事项？"
-          }
+          placeholder={editor.kind === "event" ? "日程标题" : "要做什么？"}
           value={titleValue}
           onChange={(e) => setTitle(e.target.value)}
           aria-label="标题"
@@ -434,36 +325,51 @@ function EditorBody({ editor }: { editor: EditorState }) {
                 />
               </label>
             </div>
-            <div className="field-row">
-              <label className="field">
-                <span>关联目标</span>
-                <select
-                  value={todo.goalId}
-                  onChange={(e) => setTodo({ ...todo, goalId: e.target.value })}
-                >
-                  <option value="">不关联目标</option>
-                  {goals
-                    .filter((g) => g.status !== "archived" || g.id === todo.goalId)
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>{g.title}</option>
-                    ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>关联跟踪事项</span>
-                <select
-                  value={todo.trackedItemId}
-                  onChange={(e) => setTodo({ ...todo, trackedItemId: e.target.value })}
-                >
-                  <option value="">不关联跟踪</option>
-                  {trackedItems
-                    .filter((t) => t.status !== "cancelled" || t.id === todo.trackedItemId)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>{t.title}</option>
-                    ))}
-                </select>
-              </label>
-            </div>
+            {(selectableGoals.length > 0 || Boolean(todo.goalId) || selectableTracks.length > 0 || Boolean(todo.trackedItemId)) && (
+              <div
+                className={
+                  (selectableGoals.length > 0 || Boolean(todo.goalId)) &&
+                  (selectableTracks.length > 0 || Boolean(todo.trackedItemId))
+                    ? "field-row"
+                    : undefined
+                }
+              >
+                {(selectableGoals.length > 0 || Boolean(todo.goalId)) && (
+                  <label className="field">
+                    <span>所属目标</span>
+                    <select
+                      value={todo.goalId}
+                      onChange={(e) => setTodo({ ...todo, goalId: e.target.value })}
+                    >
+                      <option value="">不关联目标</option>
+                      {todo.goalId && !selectableGoals.some((g) => g.id === todo.goalId) && (
+                        <option value={todo.goalId}>当前关联目标 ({todo.goalId})</option>
+                      )}
+                      {selectableGoals.map((g) => (
+                        <option key={g.id} value={g.id}>{g.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {(selectableTracks.length > 0 || Boolean(todo.trackedItemId)) && (
+                  <label className="field">
+                    <span>所属跟踪事项</span>
+                    <select
+                      value={todo.trackedItemId}
+                      onChange={(e) => setTodo({ ...todo, trackedItemId: e.target.value })}
+                    >
+                      <option value="">不关联跟踪</option>
+                      {todo.trackedItemId && !selectableTracks.some((t) => t.id === todo.trackedItemId) && (
+                        <option value={todo.trackedItemId}>当前关联跟踪 ({todo.trackedItemId})</option>
+                      )}
+                      {selectableTracks.map((t) => (
+                        <option key={t.id} value={t.id}>{t.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
             {!hasSubtasks && (topLevelTodos.length > 0 || Boolean(todo.parentId)) && (
               <label className="field">
                 <span>父级待办（作为子任务）</span>
@@ -487,187 +393,6 @@ function EditorBody({ editor }: { editor: EditorState }) {
             </label>
           </>
         )}
-
-        {editor.kind === "goal" && goal && (
-          <>
-            <div className="chips" role="radiogroup" aria-label="目标分类">
-              {CATEGORIES.map((c) => (
-                <button
-                  key={c.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={goal.category === c.value}
-                  className="chip"
-                  data-category={c.value}
-                  onClick={() => setGoal({ ...goal, category: c.value })}
-                >
-                  <i />{c.label}
-                </button>
-              ))}
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>时间周期维度</span>
-                <select
-                  value={goal.horizon}
-                  onChange={(e) => setGoal({ ...goal, horizon: e.target.value as Horizon })}
-                >
-                  {HORIZONS.map((h) => (
-                    <option key={h.value} value={h.value}>{h.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>目标达成日期（可选）</span>
-                <input
-                  type="date"
-                  value={goal.targetDate}
-                  onChange={(e) => setGoal({ ...goal, targetDate: e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>优先级</span>
-                <select
-                  value={goal.priority}
-                  onChange={(e) => setGoal({ ...goal, priority: Number(e.target.value) })}
-                >
-                  {PRIORITIES.map((p) => (
-                    <option key={p.value} value={p.value}>{p.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>进度计算方式</span>
-                <select
-                  value={goal.progressMode}
-                  onChange={(e) =>
-                    setGoal({ ...goal, progressMode: e.target.value as "auto" | "manual" })
-                  }
-                >
-                  <option value="auto">按里程碑 / 待办 / 跟踪自动汇总</option>
-                  <option value="manual">手动指定百分比</option>
-                </select>
-              </label>
-            </div>
-            {goal.progressMode === "manual" && (
-              <label className="field">
-                <span>当前手动进度：{goal.progressPct}%</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={goal.progressPct}
-                  onChange={(e) => setGoal({ ...goal, progressPct: Number(e.target.value) })}
-                />
-              </label>
-            )}
-            <label className="field">
-              <span>愿景说明与验收标准</span>
-              <textarea
-                rows={4}
-                value={goal.summary}
-                onChange={(e) => setGoal({ ...goal, summary: e.target.value })}
-                placeholder="为什么做、达成时应看到什么结果…"
-              />
-            </label>
-          </>
-        )}
-
-        {editor.kind === "tracking" && trk && (
-          <>
-            {!item && (
-              <label className="field">
-                <span>初始状态结论</span>
-                <input
-                  value={trk.currentState}
-                  onChange={(e) => setTrk({ ...trk, currentState: e.target.value })}
-                  placeholder="默认：已建项，等待后续进展"
-                />
-              </label>
-            )}
-            <label className="field">
-              <span>背景上下文与关注焦点</span>
-              <textarea
-                rows={3}
-                value={trk.background}
-                onChange={(e) => setTrk({ ...trk, background: e.target.value })}
-                placeholder="说明该事项涉及的群组、关键规则或尚未闭环的疑问…"
-              />
-            </label>
-            <div className="field-row">
-              <label className="field">
-                <span>归属目标</span>
-                <select
-                  value={trk.goalId}
-                  onChange={(e) => setTrk({ ...trk, goalId: e.target.value })}
-                >
-                  <option value="">不归属特定目标</option>
-                  {goals
-                    .filter((g) => g.status !== "archived" || g.id === trk.goalId)
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>{g.title}</option>
-                    ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>优先级</span>
-                <select
-                  value={trk.priority}
-                  onChange={(e) => setTrk({ ...trk, priority: Number(e.target.value) })}
-                >
-                  {PRIORITIES.map((p) => (
-                    <option key={p.value} value={p.value}>{p.label}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>关联当前窗口日程（可选）</span>
-                <select
-                  value={trk.eventId}
-                  onChange={(e) => setTrk({ ...trk, eventId: e.target.value })}
-                >
-                  <option value="">无关联日程</option>
-                  {trk.eventId && !uniqueEvents.some((e) => e.id === trk.eventId) && (
-                    <option value={trk.eventId}>已关联日程 ({trk.eventId})</option>
-                  )}
-                  {uniqueEvents.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.start.date} · {e.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>关联主待办（可选）</span>
-                <select
-                  value={trk.todoId}
-                  onChange={(e) => setTrk({ ...trk, todoId: e.target.value })}
-                >
-                  <option value="">无关联主待办</option>
-                  {trk.todoId && !todos.some((t) => t.id === trk.todoId) && (
-                    <option value={trk.todoId}>已关联待办 ({trk.todoId})</option>
-                  )}
-                  {todos.map((t) => (
-                    <option key={t.id} value={t.id}>{t.title}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <label className="field">
-              <span>参考链接或路径（每行一条，可选）</span>
-              <textarea
-                rows={2}
-                value={trk.refsText}
-                onChange={(e) => setTrk({ ...trk, refsText: e.target.value })}
-                placeholder="如 GOAL.md、记忆页或通知链接"
-              />
-            </label>
-          </>
-        )}
       </div>
       <footer className="editor-foot">
         <AnimatePresence>
@@ -683,32 +408,6 @@ function EditorBody({ editor }: { editor: EditorState }) {
           )}
           {editor.kind === "todo" && item && (
             <button type="button" className="btn danger-ghost" disabled={busy} onClick={() => deleteTodo(item as Todo)}><Trash />删除</button>
-          )}
-          {editor.kind === "goal" && item && (
-            <button
-              type="button"
-              className="btn danger-ghost"
-              disabled={busy}
-              onClick={() => {
-                closeEditor();
-                void transitionGoal(item as Goal, "archive");
-              }}
-            >
-              <Trash />归档
-            </button>
-          )}
-          {editor.kind === "tracking" && item && (
-            <button
-              type="button"
-              className="btn danger-ghost"
-              disabled={busy}
-              onClick={() => {
-                closeEditor();
-                void transitionTracking(item as TrackedItem, "cancel");
-              }}
-            >
-              <Trash />移除
-            </button>
           )}
           <span className="kbd-hint">⌘ ↵ 保存</span>
           <button type="button" className="btn ghost" onClick={closeEditor}>取消</button>

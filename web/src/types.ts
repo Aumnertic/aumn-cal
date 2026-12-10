@@ -162,20 +162,6 @@ export interface TodoDraft {
   priority?: number;
 }
 
-export interface GoalDraft {
-  category?: Category;
-  horizon?: Horizon;
-  target_date?: string | null;
-}
-
-export interface TrackingDraft {
-  goal_id?: string | null;
-  todo_id?: string | null;
-  event_id?: string | null;
-}
-
 export type EditorState =
   | { kind: "event"; item: CalEvent | null; draft?: EventDraft; confirm?: boolean }
-  | { kind: "todo"; item: Todo | null; draft?: TodoDraft }
-  | { kind: "goal"; item: Goal | null; draft?: GoalDraft }
-  | { kind: "tracking"; item: TrackedItem | null; draft?: TrackingDraft };
+  | { kind: "todo"; item: Todo | null; draft?: TodoDraft };

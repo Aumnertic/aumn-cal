@@ -6,7 +6,6 @@ import type {
   Ev,
   EventDraft,
   Goal,
-  GoalDraft,
   Mode,
   SidebarTab,
   Surface,
@@ -15,7 +14,6 @@ import type {
   TrackedItem,
   TrackedItemDetail,
   TrackedUpdate,
-  TrackingDraft,
 } from "./types";
 import {
   addDays, addMonths, daysFrom, instant, monday, monthStart, setZone, today, toEv, getZone,
@@ -35,7 +33,9 @@ export function visibleDays(day: string, mode: Mode) {
 let session: AbortController | null = null;
 let inflight: AbortController | null = null;
 let detailInflight: AbortController | null = null;
+let detailInflightKey = "";
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 let sessionEpoch = 0;
 
 export function queueRefresh(delay = 60) {
@@ -79,6 +79,19 @@ async function refresh() {
         ? selectedTrackingId
         : (trackedItems.find((t) => t.status === "active") ?? trackedItems[0] ?? null)?.id ?? null;
 
+    const prevDetail = getState().trackingDetail;
+    const nextTrackingItem = nextTrackingId
+      ? trackedItems.find((t) => t.id === nextTrackingId) ?? null
+      : null;
+    const detailUpToDate = Boolean(
+      prevDetail &&
+        nextTrackingItem &&
+        prevDetail.id === nextTrackingItem.id &&
+        prevDetail.version === nextTrackingItem.version &&
+        prevDetail.update_count === nextTrackingItem.update_count &&
+        prevDetail.updated_at_ms === nextTrackingItem.updated_at_ms,
+    );
+
     setState({
       ready: true,
       loadedKey: key,
@@ -90,14 +103,13 @@ async function refresh() {
       trackedItems,
       selectedGoalId: nextGoalId,
       selectedTrackingId: nextTrackingId,
+      trackingDetail: nextTrackingId ? prevDetail : null,
       eventProposals: eventProposals.events.map(toEv),
       todoProposals: todoProposals.todos,
     });
 
-    if (nextTrackingId) {
+    if (nextTrackingId && !detailUpToDate) {
       void loadTrackingDetail(nextTrackingId);
-    } else {
-      setState({ trackingDetail: null });
     }
   } catch (error) {
     if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
@@ -149,12 +161,14 @@ export function expireSession(notice = "", reloginUrl = "/auth/login") {
   session?.abort();
   inflight?.abort();
   detailInflight?.abort();
+  detailInflightKey = "";
   clearTimeout(refreshTimer);
+  clearTimeout(highlightTimer);
   setState({
     authenticated: false, authChecked: true, reloginUrl,
     connection: "offline", ready: false, loadedKey: "", notice,
     events: [], upcoming: [], todos: [], goals: [], trackedItems: [],
-    selectedGoalId: null, selectedTrackingId: null, trackingDetail: null, trackingLoading: false,
+    selectedGoalId: null, selectedTrackingId: null, selectedTodoId: null, trackingDetail: null, trackingLoading: false,
     eventProposals: [], todoProposals: [],
     editor: null, card: null, inboxOpen: false, toast: null,
   });
@@ -224,6 +238,75 @@ export function inspectTracking(itemId: string, openFullPanel = true) {
   void loadTrackingDetail(itemId);
 }
 
+export function inspectTodo(todoId: string) {
+  clearTimeout(highlightTimer);
+  const mobile = typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches;
+  setState((s) => ({
+    selectedTodoId: todoId,
+    sidebarTab: "todos",
+    surface: mobile ? "todos" : s.surface,
+    card: null,
+  }));
+  highlightTimer = setTimeout(() => {
+    if (getState().selectedTodoId === todoId) {
+      setState({ selectedTodoId: null });
+    }
+  }, 2600);
+}
+
+export function inspectEvent(event: Ev) {
+  selectDay(event.start.date);
+  const reveal = () => {
+    const node =
+      document.querySelector<HTMLElement>(`[data-key="${CSS.escape(event.key)}"]`) ??
+      document.querySelector<HTMLElement>(`[data-key^="${CSS.escape(event.id)}"]`);
+    if (node) {
+      node.scrollIntoView({ block: "center", behavior: "smooth" });
+      return true;
+    }
+    return false;
+  };
+  setTimeout(() => {
+    if (!reveal()) setTimeout(reveal, 280);
+  }, 120);
+}
+
+export async function inspectEventById(eventId: string) {
+  const { events, eventProposals } = getState();
+  const baseId = eventId.includes(":") ? eventId.split(":")[0] : eventId;
+  const occMs = eventId.includes(":") ? Number(eventId.split(":")[1]) : NaN;
+  const existing =
+    events.find((e) => e.key === eventId || e.id === eventId) ??
+    eventProposals.find((e) => e.key === eventId || e.id === eventId) ??
+    (baseId !== eventId ? events.find((e) => e.id === baseId) : undefined);
+  if (existing) {
+    inspectEvent(existing);
+    return;
+  }
+  try {
+    const remote = await api<CalEvent>(`/v1/events/${encodeURIComponent(baseId)}`);
+    if (remote.status === "cancelled" || remote.status === "dismissed") {
+      toast("关联的日程已取消或删除");
+      return;
+    }
+    if (Number.isFinite(occMs) && !remote.all_day) {
+      const duration = Math.max(0, remote.end_at_ms - remote.start_at_ms);
+      inspectEvent(
+        toEv({
+          ...remote,
+          occurrence_id: eventId,
+          start_at_ms: occMs,
+          end_at_ms: occMs + duration,
+        }),
+      );
+      return;
+    }
+    inspectEvent(toEv(remote));
+  } catch {
+    toast("未找到关联的日程");
+  }
+}
+
 /* ── Feedback ────────────────────────────────────────────── */
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -269,20 +352,13 @@ export async function openEventEditor(event: CalEvent | null, draft?: EventDraft
 export const openTodoEditor = (item: Todo | null, draft?: TodoDraft) =>
   openEditor({ kind: "todo", item, draft });
 
-export const openGoalEditor = (item: Goal | null, draft?: GoalDraft) =>
-  openEditor({ kind: "goal", item, draft });
-
-export const openTrackingEditor = (item: TrackedItem | null, draft?: TrackingDraft) =>
-  openEditor({ kind: "tracking", item, draft });
-
 export function closeEditor() {
   (document.activeElement as HTMLElement | null)?.blur();
   setState({ editor: null });
 }
 
-const resource = (kind: "event" | "todo" | "goal" | "tracking", id?: string) => {
-  const seg =
-    kind === "event" ? "events" : kind === "todo" ? "todos" : kind === "goal" ? "goals" : "tracking";
+const resource = (kind: "event" | "todo" | "tracking", id?: string) => {
+  const seg = kind === "event" ? "events" : kind === "todo" ? "todos" : "tracking";
   return `/v1/${seg}${id ? `/${encodeURIComponent(id)}` : ""}`;
 };
 
@@ -295,22 +371,6 @@ export async function submitEditor(body: Record<string, unknown>, key: string): 
       const { version, ...patch } = body;
       await api(resource("event", item.id) + "/confirm", { method: "POST", key, body: { version, patch } });
       toast("提案已确认");
-    } else if (kind === "goal") {
-      const saved = await api<Goal>(resource("goal", item?.id), {
-        method: item ? "PATCH" : "POST",
-        key,
-        body,
-      });
-      setState({ selectedGoalId: saved.id });
-      toast(item ? "目标已更新" : "目标已创建");
-    } else if (kind === "tracking") {
-      const saved = await api<TrackedItem>(resource("tracking", item?.id), {
-        method: item ? "PATCH" : "POST",
-        key,
-        body,
-      });
-      setState({ selectedTrackingId: saved.id });
-      toast(item ? "跟踪项已更新" : "跟踪项已建立");
     } else {
       await api(resource(kind, item?.id), { method: item ? "PATCH" : "POST", key, body });
       toast(kind === "event" ? "日程已保存" : "待办已保存");
@@ -483,126 +543,31 @@ addEventListener("pagehide", () => {
   pendingDeletes.clear();
 });
 
-/* ── Goals ───────────────────────────────────────────────── */
-
-export async function quickAddGoal(
-  title: string,
-  extra?: Partial<Pick<Goal, "category" | "horizon" | "target_date" | "summary">>,
-) {
-  if (!getState().authenticated || !title.trim()) return false;
-  try {
-    const created = await api<Goal>(resource("goal"), {
-      method: "POST",
-      key: requestKey(),
-      body: { title: title.trim(), ...extra },
-    });
-    setState({ selectedGoalId: created.id });
-    queueRefresh(0);
-    return true;
-  } catch (error) {
-    report(error);
-    return false;
-  }
-}
-
-export async function transitionGoal(
-  goal: Goal,
-  action: "complete" | "pause" | "reopen" | "archive",
-  reason?: string,
-) {
-  if (!getState().authenticated) return;
-  try {
-    await api(resource("goal", goal.id) + "/" + action, {
-      method: "POST",
-      body: { version: goal.version, reason: reason?.trim() || undefined },
-    });
-    const labels = {
-      complete: "目标已标记达成",
-      pause: "目标已暂停",
-      reopen: "目标已恢复进行",
-      archive: "目标已归档",
-    };
-    toast(labels[action]);
-    queueRefresh(0);
-  } catch (error) {
-    report(error);
-  }
-}
-
-export async function toggleGoalMilestone(goal: Goal, milestoneId: string) {
-  if (!getState().authenticated) return;
-  // Optimistic toggle
-  setState((s) => ({
-    goals: s.goals.map((g) =>
-      g.id === goal.id
-        ? {
-            ...g,
-            milestones: g.milestones.map((m) => (m.id === milestoneId ? { ...m, done: !m.done } : m)),
-          }
-        : g,
-    ),
-  }));
-  try {
-    await api(resource("goal", goal.id) + "/toggle_milestone", {
-      method: "POST",
-      body: { version: goal.version, milestone_id: milestoneId },
-    });
-  } catch (error) {
-    report(error);
-  } finally {
-    queueRefresh(0);
-  }
-}
-
-export async function addGoalMilestone(goal: Goal, title: string, targetDate?: string) {
-  if (!getState().authenticated || !title.trim()) return false;
-  try {
-    const nextMilestones = [
-      ...goal.milestones,
-      { id: "", title: title.trim(), done: false, target_date: targetDate || null },
-    ];
-    await api(resource("goal", goal.id), {
-      method: "PATCH",
-      body: { version: goal.version, milestones: nextMilestones },
-    });
-    queueRefresh(0);
-    return true;
-  } catch (error) {
-    report(error);
-    return false;
-  }
-}
-
-export async function removeGoalMilestone(goal: Goal, milestoneId: string) {
-  if (!getState().authenticated) return;
-  try {
-    const nextMilestones = goal.milestones.filter((m) => m.id !== milestoneId);
-    await api(resource("goal", goal.id), {
-      method: "PATCH",
-      body: { version: goal.version, milestones: nextMilestones },
-    });
-    queueRefresh(0);
-  } catch (error) {
-    report(error);
-  }
-}
-
-/* ── Tracking ────────────────────────────────────────────── */
+/* ── Tracking (Read-Only Detail Loader) ──────────────────── */
 
 export async function loadTrackingDetail(itemId: string, appendCursor?: string) {
   if (!getState().authenticated) return;
+  const reqKey = `${itemId}:${appendCursor ?? ""}`;
+  if (detailInflight && detailInflightKey === reqKey) return;
   detailInflight?.abort();
   const controller = new AbortController();
   detailInflight = controller;
+  detailInflightKey = reqKey;
   setState({ trackingLoading: true });
   try {
     const qs = appendCursor ? `?limit=50&cursor=${encodeURIComponent(appendCursor)}` : "?limit=50";
     const detail = await api<TrackedItemDetail>(`${resource("tracking", itemId)}${qs}`, {
       signal: controller.signal,
     });
-    if (controller.signal.aborted || !getState().authenticated) return;
+    if (controller.signal.aborted || detailInflight !== controller || !getState().authenticated) return;
+    detailInflight = null;
+    detailInflightKey = "";
     setState((s) => {
-      if (appendCursor && s.trackingDetail?.id === itemId) {
+      if (s.selectedTrackingId && s.selectedTrackingId !== itemId) {
+        return { trackingLoading: false };
+      }
+      if (appendCursor) {
+        if (s.trackingDetail?.id !== itemId) return { trackingLoading: false };
         const seen = new Set(s.trackingDetail.updates.map((u) => u.id));
         const merged: TrackedUpdate[] = [
           ...s.trackingDetail.updates,
@@ -613,92 +578,38 @@ export async function loadTrackingDetail(itemId: string, appendCursor?: string) 
           trackingDetail: { ...detail, updates: merged },
         };
       }
+      if (s.trackingDetail?.id === itemId && s.trackingDetail.updates.length > detail.updates.length) {
+        const oldIds = new Set(s.trackingDetail.updates.map((u) => u.id));
+        const overlaps = detail.updates.some((u) => oldIds.has(u.id));
+        if (overlaps) {
+          const freshIds = new Set(detail.updates.map((u) => u.id));
+          const merged: TrackedUpdate[] = [
+            ...detail.updates,
+            ...s.trackingDetail.updates.filter((u) => !freshIds.has(u.id)),
+          ];
+          return {
+            trackingLoading: false,
+            trackingDetail: {
+              ...detail,
+              updates: merged,
+              has_more: s.trackingDetail.has_more,
+              next_cursor: s.trackingDetail.next_cursor,
+            },
+          };
+        }
+      }
       return { trackingLoading: false, trackingDetail: detail };
     });
   } catch (error) {
-    if (controller.signal.aborted || !getState().authenticated) return;
+    if (controller.signal.aborted || detailInflight !== controller || !getState().authenticated) return;
+    detailInflight = null;
+    detailInflightKey = "";
     setState({ trackingLoading: false });
     if (error instanceof ApiError && error.status === 404) {
-      setState({ trackingDetail: null });
+      setState((s) => (s.trackingDetail?.id === itemId ? { trackingDetail: null } : {}));
     } else {
       report(error);
     }
-  }
-}
-
-export async function quickAddTracking(
-  title: string,
-  extra?: { goal_id?: string | null; current_state?: string; background?: string },
-) {
-  if (!getState().authenticated || !title.trim()) return false;
-  try {
-    const created = await api<TrackedItemDetail>(resource("tracking"), {
-      method: "POST",
-      key: requestKey(),
-      body: { title: title.trim(), ...extra },
-    });
-    setState({ selectedTrackingId: created.id, trackingDetail: created });
-    queueRefresh(0);
-    return true;
-  } catch (error) {
-    report(error);
-    return false;
-  }
-}
-
-export async function appendTrackingUpdate(
-  itemId: string,
-  payload: {
-    current_state: string;
-    title?: string;
-    description?: string;
-    effective_at_ms?: number;
-    source_ref?: string;
-  },
-) {
-  if (!getState().authenticated || !payload.current_state.trim()) return false;
-  try {
-    await api(`${resource("tracking", itemId)}/updates`, {
-      method: "POST",
-      body: {
-        current_state: payload.current_state.trim(),
-        title: payload.title?.trim() || undefined,
-        description: payload.description?.trim() || "",
-        effective_at_ms: payload.effective_at_ms,
-        source_kind: "manual",
-        source_ref: payload.source_ref?.trim() || undefined,
-      },
-    });
-    toast("已追加跟踪进展");
-    queueRefresh(0);
-    return true;
-  } catch (error) {
-    report(error);
-    return false;
-  }
-}
-
-export async function transitionTracking(
-  item: TrackedItem,
-  action: "complete" | "pause" | "reopen" | "cancel",
-  reason?: string,
-) {
-  if (!getState().authenticated) return;
-  try {
-    await api(resource("tracking", item.id) + "/" + action, {
-      method: "POST",
-      body: { version: item.version, reason: reason?.trim() || undefined },
-    });
-    const labels = {
-      complete: "事项已结项",
-      pause: "跟踪已暂停",
-      reopen: "跟踪已重新开启",
-      cancel: "跟踪项已移除",
-    };
-    toast(labels[action]);
-    queueRefresh(0);
-  } catch (error) {
-    report(error);
   }
 }
 

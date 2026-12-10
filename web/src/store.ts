@@ -47,6 +47,7 @@ export interface CalState {
   trackedItems: TrackedItem[];
   selectedGoalId: string | null;
   selectedTrackingId: string | null;
+  selectedTodoId: string | null;
   trackingDetail: TrackedItemDetail | null;
   trackingLoading: boolean;
   eventProposals: Ev[];
@@ -80,6 +81,7 @@ let state: CalState = {
   trackedItems: [],
   selectedGoalId: null,
   selectedTrackingId: null,
+  selectedTodoId: null,
   trackingDetail: null,
   trackingLoading: false,
   eventProposals: [],
