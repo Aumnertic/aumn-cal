@@ -63,4 +63,6 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 
 待办跨列表或跨服务迁移时，目标副本确认写入后才清理源副本。清理期间两边可能同时显示该待办，目标端的后续编辑可以拉回本地。Google Calendar 保留原有提醒配置，日程的提醒规则有变化时才同步修改。
 
+`google.readonly_calendars` 列出只下行镜像的日历（如 `zh-cn.china#holiday@group.v.calendar.google.com` 中国节假日），沿用现有授权。这些日程的来源记为 `google_readonly`，每 6 小时增量拉取一次，全天日期按服务时区落位，从不推回 Google。REST、MCP 与网页对它们的修改和删除返回 HTTP 409。
+
 东京部署、备份和 Agent 配置见 [deploy/README.md](deploy/README.md)。

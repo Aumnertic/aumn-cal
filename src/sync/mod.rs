@@ -165,6 +165,7 @@ impl Worker {
             self.run_calendar(),
             self.run_tasks(),
             self.run_watch(),
+            self.run_readonly(),
         );
     }
 
@@ -227,6 +228,39 @@ impl Worker {
                         time::MINUTE_MS
                     };
                 self.report("calendar_watch", result);
+            }
+            self.wait().await;
+        }
+    }
+
+    async fn run_readonly(&self) {
+        let calendars = &self.config.google.readonly_calendars;
+        if calendars.is_empty() {
+            return;
+        }
+        let mut manual = 0;
+        let mut due = 0;
+        loop {
+            if self.manual_requested(&mut manual) || db::now_ms() >= due {
+                let mut failed = false;
+                for container in calendars {
+                    let _gate = self.calendar_io.lock().await;
+                    let result = async {
+                        let channel =
+                            store::Channel::get(&self.db, google_cal::PROVIDER, container)?;
+                        self.calendar.pull(&self.db, &channel).await
+                    }
+                    .await;
+                    failed |= result.is_err();
+                    self.report(&format!("readonly:{container}"), result);
+                }
+                // Read-only calendars (holidays) change a few times a year and have no watch.
+                due = db::now_ms()
+                    + if failed {
+                        5 * time::MINUTE_MS
+                    } else {
+                        6 * 60 * time::MINUTE_MS
+                    };
             }
             self.wait().await;
         }
@@ -399,6 +433,12 @@ impl Worker {
 
     async fn push_item(&self, job: &Work) -> anyhow::Result<()> {
         let item = &job.item;
+        if let Item::Event(event) = item
+            && event.source == events::READONLY_SOURCE
+        {
+            // Mirrored from a read-only calendar: never written back to Google.
+            return Ok(());
+        }
         let target = self.target(item)?;
         let creates = self.db.read(|conn| Create::for_item(conn, item))?;
         for create in &creates {

@@ -403,6 +403,19 @@ impl Calendar {
             result => result?,
         };
         let (mut events, next, zone) = result;
+        let readonly = self.config.is_readonly(&channel.container);
+        // Public calendars report their own zone (e.g. America/New_York for holidays);
+        // anchor their all-day dates to local midnights instead.
+        let zone = if readonly {
+            self.timezone.clone()
+        } else {
+            zone
+        };
+        let source = if readonly {
+            events::READONLY_SOURCE
+        } else {
+            PROVIDER
+        };
         events.sort_by_key(|event| event.recurring_event_id.is_some());
         let seen: HashSet<_> = if cursor.is_none() {
             events.iter().map(|event| event.id.clone()).collect()
@@ -413,7 +426,7 @@ impl Calendar {
         for events in events.chunks(24) {
             db.write(|tx| {
                 for event in events {
-                    self.apply(tx, container, &zone, event)?;
+                    self.apply(tx, container, &zone, source, event)?;
                 }
                 Ok(())
             })?;
@@ -436,6 +449,7 @@ impl Calendar {
         tx: &Transaction<'_>,
         container: &str,
         zone: &str,
+        source: &str,
         remote: &RemoteEvent,
     ) -> error::Result<()> {
         let binding = Binding::for_remote(tx, PROVIDER, container, &remote.id)?;
@@ -493,7 +507,7 @@ impl Calendar {
         let external = external_id(container, &remote.id);
         let old = match binding.as_ref() {
             Some(binding) => Event::load(tx, &binding.id)?,
-            None => Event::by_external(tx, PROVIDER, &external)?,
+            None => Event::by_external(tx, source, &external)?,
         };
         let fields = match event_fields(old.as_ref(), remote, zone) {
             Ok(fields) => fields,
@@ -519,7 +533,7 @@ impl Calendar {
                     external_id: Some(external),
                     fields,
                 },
-                PROVIDER,
+                source,
                 "confirmed",
                 "sync:google_cal",
                 None,

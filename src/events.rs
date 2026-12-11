@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 
+/// Source of events mirrored from a read-only Google calendar (for example public holidays).
+/// They follow the remote calendar and reject every local mutation.
+pub const READONLY_SOURCE: &str = "google_readonly";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventFields {
@@ -389,6 +393,7 @@ pub fn edit(
     let receipt = mutation_request(key, id, "PATCH", &edit)?;
     mutate(db, actor, receipt, |tx| {
         let old = Event::get(tx, id)?;
+        writable(&old)?;
         version(edit.version, old.version)?;
         if !matches!(old.status.as_str(), "tentative" | "confirmed") {
             return Err(Error::conflict("only active events can be edited"));
@@ -412,6 +417,7 @@ pub fn action(
     let receipt = mutation_request(key, id, action, &request)?;
     mutate(db, actor, receipt, |tx| {
         let old = Event::get(tx, id)?;
+        writable(&old)?;
         version(request.version, old.version)?;
         if action != "confirm" && !request.patch.is_empty() {
             return Err(Error::invalid("only confirm accepts a patch"));
@@ -455,6 +461,15 @@ pub fn action(
         };
         change(tx, old, new, actor, revision, request.note.as_deref())
     })
+}
+
+fn writable(event: &Event) -> Result<()> {
+    if event.source == READONLY_SOURCE {
+        return Err(Error::conflict(
+            "this event mirrors a read-only Google calendar and cannot be changed",
+        ));
+    }
+    Ok(())
 }
 
 fn mutation_request<'a>(

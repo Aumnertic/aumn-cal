@@ -5,6 +5,7 @@ import { actOnProposal, cancelEvent, openEventEditor } from "../actions";
 import { eventTime } from "../time";
 import { CATEGORY_LABEL } from "./categories";
 import { Clock, Close, Edit, Note, Pin, Repeat, Trash } from "./Icons";
+import { READONLY_SOURCE } from "../types";
 
 const WIDTH = 320;
 
@@ -36,6 +37,7 @@ export function EventCard() {
   }, [card]);
 
   const event = card?.event;
+  const readonly = event?.source === READONLY_SOURCE;
 
   return (
     <AnimatePresence>
@@ -65,7 +67,9 @@ export function EventCard() {
             {event.description && <li className="card-notes"><Note /><span>{event.description}</span></li>}
           </ul>
           <div className="card-actions">
-            {event.tentative ? (
+            {readonly ? (
+              <span className="card-readonly">来自 Google 订阅日历 · 只读</span>
+            ) : event.tentative ? (
               <>
                 <button type="button" className="btn ghost" onClick={() => actOnProposal("event", event, "dismiss")}>忽略</button>
                 <button type="button" className="btn ghost" onClick={() => void openEventEditor(event, undefined, true)}>修改</button>

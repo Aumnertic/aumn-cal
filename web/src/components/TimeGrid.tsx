@@ -5,7 +5,7 @@ import { displayEvents, openEventEditor, openTodoEditor, resizeEvent, scheduleTo
 import { addDays, clock, dayOfMonth, durationLabel, getZone, instant, localParts, occurs, today, weekdayLabel } from "../time";
 import { isSpanning, packColumns, packSpans, type TimedItem } from "../layout";
 import { useNow } from "../useNow";
-import type { Ev, Todo } from "../types";
+import { READONLY_SOURCE, type Ev, type Todo } from "../types";
 import { Checkbox } from "./Checkbox";
 import { BAND, buildAxis, freeGaps, measure, planSegments, type Axis } from "../axis";
 
@@ -38,7 +38,7 @@ function EventBlock({ event, day, top: baseTop, height: baseHeight, lane, lanes 
   // Wall-clock minutes of this event within `day` (cross-day parts clamp to the day edges).
   const from = startsHere ? event.start.minute : 0;
   const to = event.end.date === day ? event.end.minute : 1440;
-  const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && getState().authenticated;
+  const resizable = !event.tentative && !event.all_day && event.event_kind === "span" && event.source !== READONLY_SOURCE && getState().authenticated;
   const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
   const resize = useRef<{ edge: Edge; col: HTMLElement; grab: number; startY: number; moved: boolean } | null>(null);
   const latest = useRef<{ start: number; end: number } | null>(null);

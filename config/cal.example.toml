@@ -18,6 +18,8 @@ enabled = false
 calendar = "primary"
 oauth_file = "/var/lib/aumn-cal/google_oauth.json"
 webhook_url = "https://cal.aumnertic.top/webhooks/google-cal"
+# Calendars mirrored down only and never written back, e.g. public holidays.
+# readonly_calendars = ["zh-cn.china#holiday@group.v.calendar.google.com"]
 # OAuth client ID and secret come from AUMN_CAL_GOOGLE_CLIENT_ID and
 # AUMN_CAL_GOOGLE_CLIENT_SECRET. Use a Google Desktop OAuth client.
 

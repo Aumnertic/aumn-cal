@@ -19,7 +19,10 @@ export interface CalEvent {
   status: "confirmed" | "tentative" | "cancelled" | "dismissed" | string;
   version: number;
   created_at_ms: number;
+  source?: string;
 }
+
+export const READONLY_SOURCE = "google_readonly";
 
 export interface Todo {
   id: string;

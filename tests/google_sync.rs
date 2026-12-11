@@ -52,6 +52,8 @@ struct GoogleState {
     pause_task_delete: Option<Arc<HeldRequest>>,
     reject_task_insert: Option<String>,
     reject_task_delete: bool,
+    holidays: BTreeMap<String, Value>,
+    holiday_writes: usize,
 }
 
 type Fake = Arc<Mutex<GoogleState>>;
@@ -125,6 +127,19 @@ async fn google(State(fake): State<Fake>, request: Request) -> Response {
     if path.ends_with("/channels/stop") {
         state.watch_stops += 1;
         return StatusCode::NO_CONTENT.into_response();
+    }
+    if path.contains("holiday") {
+        // A public read-only calendar: listing works, every write is refused.
+        if method == Method::GET && path.ends_with("/events") {
+            assert_eq!(query["showDeleted"], "true");
+            return Json(json!({
+                "items":state.holidays.values().collect::<Vec<_>>(),
+                "nextSyncToken":"holiday-next","timeZone":"America/New_York",
+            }))
+            .into_response();
+        }
+        state.holiday_writes += 1;
+        return StatusCode::FORBIDDEN.into_response();
     }
     let is_cal = path.starts_with("/calendar/");
     if method == Method::GET && path.ends_with("/events") {
@@ -1452,4 +1467,129 @@ async fn google_tasks_phone_completion_and_deletion_touch_linked_goal_sync_curso
     assert_eq!(delta_delete["goals"][0]["id"], gid);
     assert_eq!(delta_delete["goals"][0]["stats"]["todos_total"], 0);
     assert_eq!(delta_delete["goals"][0]["stats"]["computed_progress_pct"], 0);
+}
+
+fn holiday(id: &str, etag: &str, summary: &str, date: &str, next: &str) -> Value {
+    json!({
+        "id":id, "etag":etag, "status":"confirmed", "summary":summary, "description":"公众假期",
+        "start":{"date":date}, "end":{"date":next}, "transparency":"transparent",
+    })
+}
+
+/// (id, title, status, start_date, start_at_ms, timezone, version)
+type MirroredEvent = (String, String, String, Option<String>, i64, String, i64);
+
+fn readonly_events(db: &Db) -> Vec<MirroredEvent> {
+    db.read(|conn| {
+        let mut statement = conn.prepare(
+            "SELECT id,title,status,start_date,start_at_ms,timezone,version FROM calendar_events
+             WHERE source='google_readonly' ORDER BY start_at_ms",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn readonly_calendar_mirrors_holidays_down_and_never_writes_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut google, fake, _remote) = fake_google(&temp).await;
+    google.readonly_calendars = vec!["zh.china#holiday@group.v.calendar.google.com".into()];
+    token(&google, true);
+    {
+        let mut state = fake.lock().unwrap();
+        state.holidays.insert(
+            "h1".into(),
+            holiday("h1", "\"h1\"", "元旦", "2027-01-01", "2027-01-02"),
+        );
+        state.holidays.insert(
+            "h2".into(),
+            holiday("h2", "\"h2\"", "春节", "2027-02-06", "2027-02-07"),
+        );
+    }
+    let local = service(google, Db::open(":memory:".as_ref()).unwrap()).await;
+    wait_for(
+        || readonly_events(&local.db).len() == 2,
+        Duration::from_secs(3),
+    )
+    .await;
+
+    let events = readonly_events(&local.db);
+    let shanghai = time::zone("Asia/Shanghai").unwrap();
+    let (new_year, title, status, date, start, zone, version) = events[0].clone();
+    assert_eq!((title.as_str(), status.as_str()), ("元旦", "confirmed"));
+    // Google reports America/New_York for the holiday calendar; dates stay local.
+    assert_eq!(date.as_deref(), Some("2027-01-01"));
+    assert_eq!(zone, "Asia/Shanghai");
+    assert_eq!(
+        start,
+        time::midnight(time::date("2027-01-01").unwrap(), &shanghai).unwrap()
+    );
+
+    // Local mutations are refused, so nothing is queued for Google.
+    for (method, path, body) in [
+        (
+            Method::PATCH,
+            format!("v1/events/{new_year}"),
+            json!({"version":version,"title":"改名"}),
+        ),
+        (
+            Method::POST,
+            format!("v1/events/{new_year}/cancel"),
+            json!({"version":version}),
+        ),
+    ] {
+        let response = local
+            .http
+            .request(method, local.base.join(&path).unwrap())
+            .bearer_auth("human-test")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{path}");
+    }
+    assert_eq!(local.pending(), 0);
+
+    // Remote changes keep flowing down on the next pull.
+    {
+        let mut state = fake.lock().unwrap();
+        state.holidays.insert(
+            "h1".into(),
+            holiday("h1", "\"h1b\"", "元旦（调整）", "2027-01-01", "2027-01-02"),
+        );
+        let h2 = state.holidays.get_mut("h2").unwrap();
+        h2["status"] = json!("cancelled");
+        h2["etag"] = json!("\"h2b\"");
+    }
+    local.post("v1/sync", json!({})).await;
+    wait_for(
+        || {
+            let events = readonly_events(&local.db);
+            events[0].1 == "元旦（调整）" && events[1].2 == "cancelled"
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = fake.lock().unwrap();
+    assert!(
+        state.calendar.is_empty(),
+        "holidays must not be copied into the primary calendar"
+    );
+    assert_eq!(state.holiday_writes, 0);
+    assert_eq!(local.pending(), 0);
 }

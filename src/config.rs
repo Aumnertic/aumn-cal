@@ -284,6 +284,8 @@ fn validate_endpoint_url(url: &Url, label: &str) -> Result<()> {
 pub struct Google {
     pub enabled: bool,
     pub calendar: String,
+    /// Calendars mirrored down only, such as public holidays. Their events are never pushed.
+    pub readonly_calendars: Vec<String>,
     pub task_lists: BTreeMap<String, String>,
     pub webhook_url: Option<Url>,
     pub oauth_file: PathBuf,
@@ -302,6 +304,7 @@ impl Default for Google {
         Self {
             enabled: false,
             calendar: "primary".into(),
+            readonly_calendars: Vec::new(),
             task_lists: [("inbox".into(), "@default".into())].into(),
             webhook_url: None,
             oauth_file: "/var/lib/aumn-cal/google_oauth.json".into(),
@@ -318,11 +321,23 @@ impl Default for Google {
 }
 
 impl Google {
+    pub fn is_readonly(&self, calendar: &str) -> bool {
+        self.readonly_calendars.iter().any(|id| id == calendar)
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             !self.calendar.trim().is_empty(),
             "Google calendar ID is empty"
         );
+        let mut calendars = BTreeSet::from([self.calendar.as_str()]);
+        for id in &self.readonly_calendars {
+            ensure!(!id.trim().is_empty(), "empty Google read-only calendar ID");
+            ensure!(
+                calendars.insert(id.as_str()),
+                "each Google read-only calendar must be listed once and differ from google.calendar"
+            );
+        }
         let mut ids = BTreeSet::new();
         for (slug, remote) in &self.task_lists {
             ensure!(

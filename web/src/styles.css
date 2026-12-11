@@ -707,6 +707,7 @@ svg { flex: none; }
 .card-tag svg { width: 11px; height: 11px; margin: 0; }
 .card-actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line-2); }
 .card-actions .btn.danger-ghost { margin-right: auto; padding-left: 8px; }
+.card-readonly { margin-right: auto; color: var(--muted); font-size: 12px; line-height: 28px; }
 
 /* ── Editor (modal) ────────────────────────────────────── */
 .overlay {
