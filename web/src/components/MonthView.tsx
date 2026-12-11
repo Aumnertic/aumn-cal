@@ -6,6 +6,7 @@ import { addDays, dayLabel, dayOfMonth, dueDay, today, WEEKDAYS } from "../time"
 import { packMonthWeek } from "../layout";
 import { Bar, TodoChip } from "./TimeGrid";
 import { MonthOverflow } from "./MonthOverflow";
+import { DayBadge, isRestDay } from "./DayBadge";
 import type { Todo } from "../types";
 
 function useWeekRows(ref: React.RefObject<HTMLDivElement | null>) {
@@ -40,6 +41,7 @@ function MonthGrid({ month }: { month: string }) {
   const todos = useCal((s) => s.todos);
   const direction = useCal((s) => s.direction);
   const dragging = useCal((s) => s.draggingTodo);
+  const workdays = useCal((s) => s.workdays);
   const days = useMemo(() => gridDays(`${month}-01`), [month]);
   const weeks = useMemo(() => Array.from({ length: 6 }, (_, i) => days.slice(i * 7, i * 7 + 7)), [days]);
   const all = useMemo(() => displayEvents(events, proposals), [events, proposals]);
@@ -133,7 +135,7 @@ function MonthGrid({ month }: { month: string }) {
                     className="month-cell"
                     data-index={index}
                     data-outside={d.slice(0, 7) !== month}
-                    data-weekend={col >= 5}
+                    data-weekend={isRestDay(workdays, d)}
                     data-range={range !== null && index >= range[0] && index <= range[1]}
                     data-drop={drop === index}
                     style={{ gridColumn: col + 1 }}
@@ -150,6 +152,7 @@ function MonthGrid({ month }: { month: string }) {
                         <span><span className="month-date-affix">{Number(d.slice(5, 7))}月</span>1<span className="month-date-affix">日</span></span>
                       ) : dayOfMonth(d)}
                     </button>
+                    <DayBadge day={d} />
                   </div>
                 );
               })}

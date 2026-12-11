@@ -26,5 +26,11 @@ webhook_url = "https://cal.aumnertic.top/webhooks/google-cal"
 [google.task_lists]
 inbox = "@default"
 
+# Official holidays (休) and make-up workdays (班) from State Council notices,
+# fetched twice a day in the NateScarlet/holiday-cn format. Honors HTTPS_PROXY.
+[workdays]
+enabled = false
+# url = "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json"
+
 # Set AUMN_CAL_HUMAN_TOKEN, AUMN_CAL_AGENT_TOKEN and AUMN_CAL_ICS_TOKEN
 # to distinct random secrets. Clients using a UDS still need their scoped token.

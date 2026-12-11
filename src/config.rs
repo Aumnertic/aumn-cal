@@ -22,6 +22,7 @@ pub struct Config {
     pub mcp_origins: Vec<String>,
     pub access: Access,
     pub google: Google,
+    pub workdays: Workdays,
     #[serde(skip)]
     pub tokens: Tokens,
 }
@@ -36,6 +37,7 @@ impl Default for Config {
             mcp_origins: Vec::new(),
             access: Access::default(),
             google: Google::default(),
+            workdays: Workdays::default(),
             tokens: Tokens::default(),
         }
     }
@@ -78,6 +80,7 @@ impl Config {
             );
         }
         self.access.validate(self.listen)?;
+        self.workdays.validate()?;
         self.google.validate()
     }
 }
@@ -375,6 +378,42 @@ impl Google {
             );
         }
         Ok(())
+    }
+}
+
+/// Official holidays and make-up workdays, fetched per year from a JSON file
+/// in the NateScarlet/holiday-cn format. `{year}` in `url` is replaced by the year.
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workdays {
+    pub enabled: bool,
+    pub url: String,
+}
+
+impl Default for Workdays {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json"
+                .into(),
+        }
+    }
+}
+
+impl Workdays {
+    pub fn url_for(&self, year: i16) -> Result<Url> {
+        Url::parse(&self.url.replace("{year}", &year.to_string())).context("invalid workdays URL")
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        ensure!(
+            self.url.contains("{year}"),
+            "workdays.url must contain {{year}}"
+        );
+        validate_endpoint_url(&self.url_for(2027)?, "workdays.url")
     }
 }
 

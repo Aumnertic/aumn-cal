@@ -10,6 +10,7 @@ export function MiniMonth() {
   const mode = useCal((s) => s.mode);
   const events = useCal((s) => s.events);
   const proposals = useCal((s) => s.eventProposals);
+  const workdays = useCal((s) => s.workdays);
   const now = today();
   const days = useMemo(() => daysFrom(monday(mini), 42), [mini]);
   const busy = useMemo(() => {
@@ -41,6 +42,8 @@ export function MiniMonth() {
               data-selected={d === day}
               data-range={inRange && mode !== "month"}
               data-busy={busy.has(d)}
+              data-daykind={workdays[d] ? (workdays[d].off_day ? "off" : "work") : undefined}
+              title={workdays[d] ? `${workdays[d].name} · ${workdays[d].off_day ? "放假" : "调休上班"}` : undefined}
               aria-label={d}
               onClick={() => selectDay(d)}
             >

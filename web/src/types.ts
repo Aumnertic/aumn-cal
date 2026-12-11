@@ -24,6 +24,13 @@ export interface CalEvent {
 
 export const READONLY_SOURCE = "google_readonly";
 
+/** Official exception to the Mon–Fri rule: a public holiday (off) or a make-up workday. */
+export interface Workday {
+  date: string;
+  off_day: boolean;
+  name: string;
+}
+
 export interface Todo {
   id: string;
   title: string;

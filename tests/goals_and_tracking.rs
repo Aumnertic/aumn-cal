@@ -813,7 +813,7 @@ async fn mcp_cli_web_bundle_and_v3_migration_end_to_end() {
     let schema_ver: u32 = upgraded
         .read(|conn| Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?))
         .unwrap();
-    assert_eq!(schema_ver, 4);
+    assert_eq!(schema_ver, 5);
     let (app_state, _) = App::new(upgraded, options()).unwrap();
     let app = server::router(app_state);
 

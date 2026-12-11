@@ -14,6 +14,7 @@ import type {
   TrackedItem,
   TrackedItemDetail,
   TrackedUpdate,
+  Workday,
 } from "./types";
 import {
   addDays, addMonths, daysFrom, instant, monday, monthStart, setZone, today, toEv, getZone,
@@ -57,7 +58,7 @@ async function refresh() {
     const from = instant(addDays(days[0], -1), "00:00", getZone(), true);
     const to = instant(addDays(days[41], 2), "00:00", getZone(), true);
     const now = Date.now();
-    const [agenda, upcoming, todos, eventProposals, todoProposals, goalsResp, trackingResp] = await Promise.all([
+    const [agenda, upcoming, todos, eventProposals, todoProposals, goalsResp, trackingResp, workdayResp] = await Promise.all([
       api<{ events: CalEvent[] }>(`/v1/agenda?from_ms=${from}&to_ms=${to}&include_todos=0`, options),
       api<{ events: CalEvent[] }>(`/v1/agenda?from_ms=${now - 43_200_000}&to_ms=${now + 172_800_000}&include_todos=0`, options),
       api<{ todos: Todo[] }>("/v1/todos", options),
@@ -65,6 +66,7 @@ async function refresh() {
       api<{ todos: Todo[] }>("/v1/todos?status=tentative", options),
       api<{ goals: Goal[] }>("/v1/goals?status=all", options),
       api<{ items: TrackedItem[] }>("/v1/tracking?status=all", options),
+      api<{ days: Workday[] }>("/v1/workdays", options),
     ]);
     if (controller.signal.aborted || epoch !== sessionEpoch || !getState().authenticated) return;
 
@@ -106,6 +108,7 @@ async function refresh() {
       trackingDetail: nextTrackingId ? prevDetail : null,
       eventProposals: eventProposals.events.map(toEv),
       todoProposals: todoProposals.todos,
+      workdays: Object.fromEntries(workdayResp.days.map((d) => [d.date, d])),
     });
 
     if (nextTrackingId && !detailUpToDate) {

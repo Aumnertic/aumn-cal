@@ -7,6 +7,7 @@ import { isSpanning, packColumns, packSpans, type TimedItem } from "../layout";
 import { useNow } from "../useNow";
 import { READONLY_SOURCE, type Ev, type Todo } from "../types";
 import { Checkbox } from "./Checkbox";
+import { DayBadge, useRestDay } from "./DayBadge";
 import { BAND, buildAxis, freeGaps, measure, planSegments, type Axis } from "../axis";
 
 const SNAP = 15;
@@ -193,6 +194,7 @@ function DayColumn({ day, events, todos, selection, onSelect, onExpand }: {
   const nowMin = localParts(now).minute;
   const current = today();
   const isToday = day === current;
+  const restDay = useRestDay(day);
 
   const placed = useMemo(() => {
     const items: TimedItem[] = [];
@@ -222,7 +224,7 @@ function DayColumn({ day, events, todos, selection, onSelect, onExpand }: {
       ref={ref}
       className="tg-col"
       data-today={isToday}
-      data-weekend={new Date(`${day}T00:00:00Z`).getUTCDay() % 6 === 0}
+      data-weekend={restDay}
       onPointerDown={(e) => {
         if (e.button !== 0 || !getState().authenticated) return;
         // Pressing inside a squeezed band opens it up instead of starting a drag there.
@@ -548,6 +550,7 @@ export function TimeGrid({ days }: { days: string[] }) {
             >
               <span className="tg-wd">{weekdayLabel(day)}</span>
               <span className="tg-num">{dayOfMonth(day)}</span>
+              <DayBadge day={day} />
             </button>
           ))}
         </motion.div>

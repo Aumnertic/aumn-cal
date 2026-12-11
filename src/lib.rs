@@ -15,3 +15,4 @@ pub mod todos;
 pub mod tracking;
 pub mod views;
 mod web;
+pub mod workdays;

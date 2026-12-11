@@ -10,6 +10,7 @@ import type {
   Todo,
   TrackedItem,
   TrackedItemDetail,
+  Workday,
 } from "./types";
 import { today, monthStart } from "./time";
 
@@ -59,6 +60,8 @@ export interface CalState {
   notice: string;
   /** todo currently being dragged from the sidebar onto the calendar */
   draggingTodo: Todo | null;
+  /** official holidays / make-up workdays keyed by YYYY-MM-DD */
+  workdays: Record<string, Workday>;
 }
 
 let state: CalState = {
@@ -92,6 +95,7 @@ let state: CalState = {
   toast: null,
   notice: "",
   draggingTodo: null,
+  workdays: {},
 };
 
 const listeners = new Set<() => void>();

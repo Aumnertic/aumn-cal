@@ -645,6 +645,18 @@ svg { flex: none; }
 .month-num { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 8px; color: var(--ink-2); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .month-num:hover { background: var(--sunken); }
 .month-num[data-today="true"] { background: var(--accent); color: #fff; }
+
+/* ── Official day status: 休 (holiday) / 班 (make-up workday) ── */
+.day-badge { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 5px; font-size: 10.5px; font-weight: 700; line-height: 1; letter-spacing: 0; flex: none; }
+.day-badge[data-kind="off"] { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
+.day-badge[data-kind="work"] { background: var(--sunken); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line); }
+.tg-day .day-badge { margin-left: -2px; }
+.month-cell { position: relative; }
+.month-cell > .day-badge { position: absolute; top: 10px; right: 8px; pointer-events: none; }
+.mini-day[data-daykind]::before { position: absolute; top: 0; right: 1px; font-size: 8px; font-weight: 700; line-height: 1; }
+.mini-day[data-daykind="off"]::before { content: "休"; color: var(--accent); }
+.mini-day[data-daykind="work"]::before { content: "班"; color: var(--muted); }
+.mini-day[data-today="true"][data-daykind]::before { color: #fff; }
 .month-items {
   position: absolute;
   inset: var(--month-items-top) 0 var(--month-items-bottom);

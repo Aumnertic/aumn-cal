@@ -94,6 +94,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/tracking/{id}/updates", post(add_tracking_update))
         .route("/v1/tracking/{id}/{action}", post(tracking_action))
         .route("/v1/sync", get(changes).post(sync_now))
+        .route("/v1/workdays", get(list_workdays))
         .route("/v1/sync/stream", get(change_stream))
         .route(
             "/v1/import/ics",
@@ -207,6 +208,27 @@ where
 
 fn query<T: DeserializeOwned>(raw: Option<String>) -> Result<T> {
     serde_urlencoded::from_str(raw.as_deref().unwrap_or("")).map_err(Error::invalid)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkdayQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn list_workdays(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let query: WorkdayQuery = query(raw)?;
+    let days = app
+        .db
+        .run(move |db| {
+            db.read(|conn| crate::workdays::range(conn, query.from.as_deref(), query.to.as_deref()))
+        })
+        .await?;
+    Ok(Json(json!({ "days": days })))
 }
 
 async fn agenda(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
@@ -755,11 +777,17 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
 
     let db = Db::open(&config.database)?;
     let (app, worker) = App::new(db, config)?;
+    let (app_db, app_config) = (app.db.clone(), app.config.clone());
     let stop = app.stopping.clone();
     let mut service1 = stop.subscribe();
     let mut service2 = stop.subscribe();
     let router = router(app);
     let worker = worker.map(sync::Worker::spawn);
+    let workdays = crate::workdays::spawn(
+        app_db,
+        app_config.workdays.clone(),
+        app_config.timezone.clone(),
+    )?;
     tracing::info!(listen=%tcp.local_addr()?, socket=%socket.display(), "aumn-cal listening");
     let signal = tokio::spawn(async move {
         let mut terminate =
@@ -779,6 +807,9 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     signal.abort();
     if let Some(worker) = worker {
         worker.abort();
+    }
+    if let Some(workdays) = workdays {
+        workdays.abort();
     }
     result?;
     Ok(())
