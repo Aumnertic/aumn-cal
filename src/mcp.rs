@@ -353,6 +353,7 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
         .db
         .run(move |db| {
             let zone = &app.config.timezone;
+            let lists = &app.config.google.task_lists;
             match name.as_str() {
                 "agenda" => encode(views::agenda(db, decode(args)?, zone)?),
                 "reminders" => Ok(
@@ -385,6 +386,7 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
                     decode(args)?,
                     actor,
                     name == "propose_todo",
+                    lists,
                 )?),
                 "event_action" | "todo_action" => {
                     let ActionArguments {
@@ -400,14 +402,14 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
                         if name == "event_action" {
                             encode(events::edit(db, &id, edit, actor, zone, None)?)
                         } else {
-                            encode(todos::edit(db, &id, edit)?)
+                            encode(todos::edit(db, &id, edit, lists)?)
                         }
                     } else if name == "event_action" {
                         encode(events::action(
                             db, &id, &action, request, actor, zone, None,
                         )?)
                     } else {
-                        encode(todos::action(db, &id, &action, request)?)
+                        encode(todos::action(db, &id, &action, request, lists)?)
                     }
                 }
                 "goals" => db.read(|conn| Ok(json!({"goals": goals::list(conn, &decode(args)?)?}))),

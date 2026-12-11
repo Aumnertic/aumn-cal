@@ -10,6 +10,10 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, params};
 use serde::{Deserialize, Serialize};
 
+/// Local list slugs mapped to Google Tasks lists (`google.task_lists`).
+/// A todo must belong to one of them; anything else would never sync.
+pub type Lists = std::collections::BTreeMap<String, String>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TodoFields {
@@ -70,12 +74,28 @@ pub struct TodoQuery {
 }
 
 impl TodoFields {
-    pub fn validate(&mut self, db: &Connection, id: Option<&str>, old: Option<&Todo>) -> Result<()> {
+    pub fn validate(
+        &mut self,
+        db: &Connection,
+        id: Option<&str>,
+        old: Option<&Todo>,
+        lists: &Lists,
+    ) -> Result<()> {
         events::title(&self.title)?;
         if self.priority > 3 || self.list_slug.trim().is_empty() {
             return Err(Error::invalid(
                 "priority must be 0..3 and list_slug must be nonempty",
             ));
+        }
+        // Only new or moved todos are checked, so legacy rows stay editable.
+        if old.is_none_or(|old| old.fields.list_slug != self.list_slug)
+            && !lists.contains_key(&self.list_slug)
+        {
+            return Err(Error::invalid(format!(
+                "unknown list_slug {:?}; configured lists: {}",
+                self.list_slug,
+                lists.keys().cloned().collect::<Vec<_>>().join(", ")
+            )));
         }
         self.parent_id = clean_optional_id(self.parent_id.take());
         self.scheduled_event_id = clean_optional_id(self.scheduled_event_id.take());
@@ -232,7 +252,13 @@ impl Todo {
     }
 }
 
-pub fn create(db: &Db, mut request: NewTodo, actor: Actor, proposal: bool) -> Result<Todo> {
+pub fn create(
+    db: &Db,
+    mut request: NewTodo,
+    actor: Actor,
+    proposal: bool,
+    lists: &Lists,
+) -> Result<Todo> {
     request.external_id = idempotency_id(request.external_id)?;
     db.write(|tx| {
         if let Some(key) = &request.external_id
@@ -240,7 +266,7 @@ pub fn create(db: &Db, mut request: NewTodo, actor: Actor, proposal: bool) -> Re
         {
             return Ok(previous);
         }
-        request.fields.validate(tx, None, None)?;
+        request.fields.validate(tx, None, None, lists)?;
         let todo = Todo::new(
             tx,
             request,
@@ -254,7 +280,7 @@ pub fn create(db: &Db, mut request: NewTodo, actor: Actor, proposal: bool) -> Re
     })
 }
 
-pub fn edit(db: &Db, id: &str, edit: Edit) -> Result<Todo> {
+pub fn edit(db: &Db, id: &str, edit: Edit, lists: &Lists) -> Result<Todo> {
     db.write(|tx| {
         let old = Todo::get(tx, id)?;
         version(edit.version, old.version)?;
@@ -263,12 +289,12 @@ pub fn edit(db: &Db, id: &str, edit: Edit) -> Result<Todo> {
         }
         let mut new = old.clone();
         new.fields = patch(&old.fields, edit.fields)?;
-        new.fields.validate(tx, Some(id), Some(&old))?;
+        new.fields.validate(tx, Some(id), Some(&old), lists)?;
         change(tx, old, new)
     })
 }
 
-pub fn action(db: &Db, id: &str, action: &str, request: Action) -> Result<Todo> {
+pub fn action(db: &Db, id: &str, action: &str, request: Action, lists: &Lists) -> Result<Todo> {
     db.write(|tx| {
         let old = Todo::get(tx, id)?;
         version(request.version, old.version)?;
@@ -279,7 +305,7 @@ pub fn action(db: &Db, id: &str, action: &str, request: Action) -> Result<Todo> 
         new.status = match (action, old.status.as_str()) {
             ("confirm", "tentative") => {
                 new.fields = patch(&old.fields, request.patch)?;
-                new.fields.validate(tx, Some(id), Some(&old))?;
+                new.fields.validate(tx, Some(id), Some(&old), lists)?;
                 "todo"
             }
             ("complete", "todo") => {

@@ -914,3 +914,64 @@ async fn timed_ics_import_and_floating_recurrence_export() {
     assert!(export.contains("DTSTART:20270307T140000Z"));
     assert!(export.lines().all(|line| line.len() <= 75));
 }
+
+#[tokio::test]
+async fn todos_must_use_a_configured_list() {
+    let (db, app) = server();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/todos",
+        "agent-test",
+        json!({"title":"stray","list_slug":"todo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.contains("unknown list_slug") && body.contains("inbox"),
+        "{body}"
+    );
+    assert_eq!(outbox(&db), 0);
+
+    let todo = json_at(
+        &app,
+        "POST",
+        "/v1/todos",
+        "agent-test",
+        json!({"title":"kept"}),
+        201,
+    )
+    .await;
+    let path = format!("/v1/todos/{}", todo["id"].as_str().unwrap());
+    json_at(
+        &app,
+        "PATCH",
+        &path,
+        "agent-test",
+        json!({"version":1,"list_slug":"todo"}),
+        400,
+    )
+    .await;
+
+    // Rows written before the check stay editable as long as they do not move.
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO todos(id,list_slug,source,title,notes,status,priority,version,created_at_ms,updated_at_ms)
+             VALUES ('legacy','todo','agent','legacy','','todo',2,1,1,1)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let renamed = json_at(
+        &app,
+        "PATCH",
+        "/v1/todos/legacy",
+        "human-test",
+        json!({"version":1,"title":"legacy renamed"}),
+        200,
+    )
+    .await;
+    assert_eq!(renamed["list_slug"], "todo");
+}

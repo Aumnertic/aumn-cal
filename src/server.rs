@@ -400,7 +400,7 @@ async fn create_todo(
     input.external_id = input.external_id.or(idempotency(&headers)?);
     let todo = app
         .db
-        .run(move |db| todos::create(db, input, actor, proposal))
+        .run(move |db| todos::create(db, input, actor, proposal, &app.config.google.task_lists))
         .await?;
     app.sync.changed();
     Ok((StatusCode::CREATED, Json(todo)))
@@ -411,7 +411,10 @@ async fn edit_todo(
     Path(id): Path<String>,
     Input(input): Input<Edit>,
 ) -> Result<impl IntoResponse> {
-    let todo = app.db.run(move |db| todos::edit(db, &id, input)).await?;
+    let todo = app
+        .db
+        .run(move |db| todos::edit(db, &id, input, &app.config.google.task_lists))
+        .await?;
     app.sync.changed();
     Ok(Json(todo))
 }
@@ -423,7 +426,7 @@ async fn todo_action(
 ) -> Result<impl IntoResponse> {
     let todo = app
         .db
-        .run(move |db| todos::action(db, &id, &action, input))
+        .run(move |db| todos::action(db, &id, &action, input, &app.config.google.task_lists))
         .await?;
     app.sync.changed();
     Ok(Json(todo))

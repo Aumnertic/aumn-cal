@@ -59,7 +59,7 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 
 配置 Calendar ID 和 Tasks 列表映射，在 Google Cloud 项目启用 Calendar API v3 与 Tasks API v1，使用 Desktop OAuth 客户端和已发布的同意屏幕。设置 `AUMN_CAL_GOOGLE_CLIENT_ID` 和 `AUMN_CAL_GOOGLE_CLIENT_SECRET` 后运行 `aumn-cal auth login`，在浏览器完成一次授权。随后启用 `google.enabled`。同步错误可通过 `aumn-cal sync status` 检查。
 
-日程和精确截止待办走 Calendar，日期或无截止日期的待办走 Tasks。精确待办的勾选在本地处理，Google Calendar 镜像随之调整提醒。Task 创建时短暂携带一个备注首行标记，用于在创建成功但 HTTP 响应丢失时找到同一条记录。Calendar 使用确定的远端创建 ID。
+日程和精确截止待办走 Calendar，日期或无截止日期的待办走 Tasks。待办的 `list_slug` 必须是 `google.task_lists` 里配置过的列表，新建或移入未配置的列表返回 HTTP 400 并列出可用列表；已存在的旧记录只要不换列表仍可编辑。精确待办的勾选在本地处理，Google Calendar 镜像随之调整提醒。Task 创建时短暂携带一个备注首行标记，用于在创建成功但 HTTP 响应丢失时找到同一条记录。Calendar 使用确定的远端创建 ID。
 
 待办跨列表或跨服务迁移时，目标副本确认写入后才清理源副本。清理期间两边可能同时显示该待办，目标端的后续编辑可以拉回本地。Google Calendar 保留原有提醒配置，日程的提醒规则有变化时才同步修改。
 
