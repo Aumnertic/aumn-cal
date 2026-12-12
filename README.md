@@ -70,3 +70,7 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 启用 `[workdays]` 后，服务每 12 小时按 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 格式拉取当年与次年的国务院放假通知（次年未发布时返回 404，属正常情况），整年替换后只存放假日与调休上班日这些例外，其余日期按周一至周五上班的规则推算。请求遵循 `HTTPS_PROXY`。`GET /v1/workdays?from=YYYY-MM-DD&to=YYYY-MM-DD`（左闭右开，可省略）返回 `{date, off_day, name}`。网页在日、周、月视图和小月历上标出「休」「班」，并按实际是否上班给日期列铺底色。
 
 东京部署、备份和 Agent 配置见 [deploy/README.md](deploy/README.md)。
+
+## 许可
+
+本项目采用 [MIT 许可](LICENSE)。
