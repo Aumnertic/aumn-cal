@@ -836,6 +836,9 @@ pub fn sync_from_agent(
     if payload.item.priority.is_some_and(|p| p > 3) {
         return Err(Error::invalid("priority must be 0..3"));
     }
+    if let Some(ts) = payload.item.updated_at_ms {
+        time::timestamp(ts)?;
+    }
     for upd in &payload.updates {
         validate_custom_id(upd.id.trim())?;
         if upd.current_state.trim().is_empty() {
@@ -876,7 +879,6 @@ pub fn sync_from_agent(
 
         let incoming_ts = payload.item.updated_at_ms;
         let mut changed = false;
-        let mut accepted_meta = true;
         let mut change_cursor: Option<i64> = None;
         let mut next_cursor = |tx: &Transaction<'_>| -> Result<i64> {
             match change_cursor {
@@ -925,9 +927,8 @@ pub fn sync_from_agent(
             }
             Some(cur) => {
                 let baseline = cur.external_updated_at_ms.unwrap_or(0);
-                accepted_meta = incoming_ts.is_none_or(|ts| ts > baseline);
                 let mut next = cur.clone();
-                if accepted_meta {
+                if incoming_ts.is_none_or(|ts| ts > baseline) {
                     let desired_fields = TrackedItemFields {
                         title: payload.item.title.trim().to_owned(),
                         background: payload.item.background,
@@ -951,9 +952,7 @@ pub fn sync_from_agent(
                         || desired_reason != cur.status_reason
                         || (can_override_top_state
                             && payload.item.current_state.trim() != cur.current_state);
-                    let next_ext_ts = incoming_ts
-                        .map(|ts| ts.max(baseline))
-                        .or(next.external_updated_at_ms);
+                    next.external_updated_at_ms = incoming_ts.or(cur.external_updated_at_ms);
                     if meta_differs {
                         let now = next_cursor(tx)?;
                         next.fields = desired_fields;
@@ -966,7 +965,6 @@ pub fn sync_from_agent(
                         if can_override_top_state {
                             next.current_state = payload.item.current_state.trim().to_owned();
                         }
-                        next.external_updated_at_ms = next_ext_ts;
                         next.version += 1;
                         next.updated_at_ms = now;
                         next.save(tx)?;
@@ -1052,14 +1050,18 @@ pub fn sync_from_agent(
                 item.version += 1;
             }
             item.updated_at_ms = now;
-            if accepted_meta {
-                let prev = item.external_updated_at_ms.unwrap_or(0);
-                item.external_updated_at_ms = incoming_ts
-                    .map(|ts| ts.max(prev))
-                    .or(item.external_updated_at_ms);
-            }
             item.save(tx)?;
             changed = true;
+        } else if !changed
+            && let Some(previous) = &existing
+            && previous.external_updated_at_ms != item.external_updated_at_ms
+        {
+            // An identical but newer snapshot still supersedes older in-flight
+            // edits. Persist only the private watermark: no public version or SSE.
+            tx.execute(
+                "UPDATE tracked_items SET external_updated_at_ms=?1 WHERE id=?2",
+                params![item.external_updated_at_ms, item_id],
+            )?;
         }
 
         if let Some(now) = change_cursor {

@@ -1030,3 +1030,72 @@ async fn mcp_cli_web_bundle_and_v3_migration_end_to_end() {
     assert_eq!(done_trk["status"], "completed");
     assert_eq!(done_trk["status_reason"], "CLI 验收完成");
 }
+
+#[tokio::test]
+async fn unchanged_agent_snapshot_advances_only_the_private_watermark() {
+    let (_, app) = server();
+    let sync = |title: &str, at: i64, updates: Value| {
+        json_at(
+            &app,
+            "POST",
+            "/v1/tracking/sync",
+            "agent-test",
+            json!({"item": {"id": "trk_watermark", "title": title, "updated_at_ms": at}, "updates": updates}),
+            200,
+        )
+    };
+    let first = sync("Current", 100, json!([])).await;
+    let cursor = first["item"]["updated_at_ms"].as_i64().unwrap();
+
+    // Snapshot 300 has no visible changes, but makes a delayed edit at 200 obsolete.
+    for (title, at) in [
+        ("Current", 300),
+        ("Stale", 200),
+        ("Conflicting replay", 300),
+    ] {
+        let replay = sync(title, at, json!([])).await;
+        assert_eq!(replay["changed"], false);
+        assert_eq!(replay["item"], first["item"]);
+    }
+    let delta = json_at(
+        &app,
+        "GET",
+        &format!("/v1/sync?updated_since_ms={cursor}"),
+        "human-test",
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(delta["cursor_ms"], cursor);
+    assert_eq!(delta["tracked_items"], json!([]));
+
+    // Unseen timeline entries still backfill, without accepting stale metadata.
+    let late = sync(
+        "Stale",
+        250,
+        json!([{
+            "id": "upd_late", "title": "History", "current_state": "Backfill",
+            "effective_at_ms": 125
+        }]),
+    )
+    .await;
+    assert_eq!(late["changed"], true);
+    assert_eq!(late["item"]["title"], "Current");
+    assert_eq!(late["item"]["update_count"], 1);
+    assert_eq!(late["item"]["version"], 2);
+    assert_eq!(sync("Stale", 275, json!([])).await["changed"], false);
+
+    // Never store a timestamp that would overflow on the next local edit.
+    json_at(
+        &app,
+        "POST",
+        "/v1/tracking/sync",
+        "agent-test",
+        json!({"item":{"id":"trk_watermark", "title":"Current", "updated_at_ms":i64::MAX}}),
+        400,
+    )
+    .await;
+    let fresh = sync("Fresh", 400, json!([])).await;
+    assert_eq!(fresh["item"]["title"], "Fresh");
+    assert_eq!(fresh["item"]["version"], 3);
+}
