@@ -52,6 +52,18 @@ enum Command {
         #[arg(long)]
         no_todos: bool,
     },
+    /// Check a civil date or count working days in a range (up to 366 days).
+    Workdays {
+        /// Single date (YYYY-MM-DD); use instead of --from and --to.
+        #[arg(long, required_unless_present = "from", conflicts_with_all = ["from", "to"])]
+        date: Option<String>,
+        /// First date to include (YYYY-MM-DD).
+        #[arg(long, requires = "to")]
+        from: Option<String>,
+        /// Exclusive end date (YYYY-MM-DD).
+        #[arg(long, requires = "from")]
+        to: Option<String>,
+    },
     Reminders {
         #[arg(long, default_value_t = 20)]
         within_mins: u32,
@@ -326,6 +338,17 @@ impl Cli {
                     request = request.query(&[("from_ms", from), ("to_ms", to)]);
                 }
                 Client::send(request).await?
+            }
+            Command::Workdays { date, from, to } => {
+                let (from, to) = match (date, from, to) {
+                    (Some(date), None, None) => {
+                        let day = time::date(&date)?;
+                        (day, day.tomorrow()?)
+                    }
+                    (None, Some(from), Some(to)) => (time::date(&from)?, time::date(&to)?),
+                    _ => bail!("provide either --date or both --from and --to"),
+                };
+                client.workdays(from, to).await?
             }
             Command::Reminders { within_mins } => {
                 Client::send(
@@ -808,6 +831,67 @@ impl Client {
             );
         }
         Ok(body)
+    }
+
+    async fn workdays(&self, from: jiff::civil::Date, to: jiff::civil::Date) -> Result<Value> {
+        use jiff::civil::Weekday;
+
+        #[derive(serde::Deserialize)]
+        struct Response {
+            days: Vec<crate::workdays::Day>,
+        }
+
+        let count = from.until((jiff::Unit::Day, to))?.get_days();
+        ensure!(
+            (1..=366).contains(&count),
+            "expected a range of 1 to 366 days"
+        );
+        let reply = Self::send(
+            self.request(Method::GET, &["v1", "workdays"])
+                .query(&[("from", from), ("to", to)]),
+        )
+        .await?;
+        let response: Response =
+            serde_json::from_value(reply).context("read workday exceptions")?;
+        let mut notices = std::collections::BTreeMap::new();
+        for day in response.days {
+            let date = time::date(&day.date)?;
+            ensure!(
+                (from..to).contains(&date),
+                "unexpected workday date: {date}"
+            );
+            ensure!(
+                notices.insert(date, day).is_none(),
+                "duplicate workday date: {date}"
+            );
+        }
+
+        // Missing exceptions do not prove that a year's notice is available.
+        let mut days = Vec::new();
+        let mut working_days = 0;
+        let mut date = from;
+        while date < to {
+            let (off_day, name, source) = match notices.get(&date) {
+                Some(day) => (day.off_day, Some(&day.name), "notice"),
+                None => (
+                    matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday),
+                    None,
+                    "weekday_fallback",
+                ),
+            };
+            if !off_day {
+                working_days += 1;
+            }
+            days.push(json!({
+                "date": date.to_string(), "off_day": off_day, "name": name, "source": source,
+            }));
+            date = date.tomorrow()?;
+        }
+        Ok(json!({
+            "from": from.to_string(), "to": to.to_string(),
+            "working_days": working_days, "days_off": count - working_days,
+            "fallback_days": days.len() - notices.len(), "days": days,
+        }))
     }
 
     async fn add(&self, kind: Kind, proposal: bool, input: Value) -> Result<Value> {
