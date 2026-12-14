@@ -301,3 +301,81 @@ pub fn changes(db: &Db, since: i64) -> Result<Changes> {
         })
     })
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreeSlotsQuery {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    #[serde(default = "default_min_mins")]
+    pub min_mins: u32,
+}
+
+fn default_min_mins() -> u32 {
+    30
+}
+
+#[derive(Debug, Serialize)]
+pub struct FreeSlots {
+    pub basis: &'static str,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub min_mins: u32,
+    pub timezone: String,
+    pub slots: Vec<FreeSlot>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FreeSlot {
+    pub start_at_ms: i64,
+    pub end_at_ms: i64,
+}
+
+/// Return maximal gaps in confirmed calendar coverage, not a booking guarantee.
+pub fn free_slots(db: &Db, query: FreeSlotsQuery, timezone: &str) -> Result<FreeSlots> {
+    let FreeSlotsQuery {
+        from_ms,
+        to_ms,
+        min_mins,
+    } = query;
+    if !(1..=1_440).contains(&min_mins) {
+        return Err(Error::invalid("min_mins must be between 1 and 1440"));
+    }
+    // range validates the window and expands confirmed occurrences in start
+    // order, including all-day timezone boundaries and recurrence exceptions.
+    let occurrences = events::range(db, &EventQuery::default(), from_ms, to_ms)?;
+    let minimum = i64::from(min_mins) * time::MINUTE_MS;
+    let mut slots = Vec::new();
+    let mut add_gap = |start_at_ms, end_at_ms| {
+        if end_at_ms - start_at_ms >= minimum {
+            slots.push(FreeSlot {
+                start_at_ms,
+                end_at_ms,
+            });
+        }
+    };
+    let mut cursor = from_ms;
+    for occurrence in occurrences {
+        let fields = occurrence.event.fields;
+        let start = fields.start().max(from_ms);
+        let end = fields.end().min(to_ms);
+        // A point reminder must not split an otherwise continuous gap.
+        if start >= end {
+            continue;
+        }
+        add_gap(cursor, start);
+        cursor = cursor.max(end);
+        if cursor == to_ms {
+            break;
+        }
+    }
+    add_gap(cursor, to_ms);
+    Ok(FreeSlots {
+        basis: "confirmed_calendar_events",
+        from_ms,
+        to_ms,
+        min_mins,
+        timezone: timezone.into(),
+        slots,
+    })
+}

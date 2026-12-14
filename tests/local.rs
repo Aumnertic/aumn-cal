@@ -622,6 +622,152 @@ async fn todo_lifecycle_and_one_level() {
 }
 
 #[tokio::test]
+async fn free_slots_merge_busy_intervals_and_match_mcp_without_writes() {
+    let (db, app) = server();
+    let at = |n: i64| n * aumn_cal::time::MINUTE_MS;
+    // Clipped ends, containment, adjacency, and overlap. Zero-duration
+    // reminders and tentative proposals must not split the 30..90 gap.
+    for (start, end) in [
+        (-30, 30),
+        (90, 120),
+        (95, 100),
+        (120, 140),
+        (130, 150),
+        (180, 360),
+        (60, 60),
+    ] {
+        json_at(
+            &app,
+            "POST",
+            "/v1/events",
+            "human-test",
+            json!({"title":"Busy", "start_at_ms":at(start), "end_at_ms":at(end),
+                   "event_kind":if start == end { "reminder" } else { "span" }}),
+            201,
+        )
+        .await;
+    }
+    json_at(
+        &app,
+        "POST",
+        "/v1/events/proposals",
+        "agent-test",
+        json!({"title":"Tentative", "start_at_ms":at(35), "end_at_ms":at(80)}),
+        201,
+    )
+    .await;
+    json_at(
+        &app,
+        "POST",
+        "/v1/todos",
+        "human-test",
+        json!({"title":"Todo", "due_at_ms":at(65)}),
+        201,
+    )
+    .await;
+
+    let cursor = || db.read(|conn| Ok(db::cursor(conn)?)).unwrap();
+    let before = (cursor(), outbox(&db));
+    let path = format!("/v1/free-slots?from_ms=0&to_ms={}", at(300));
+    let response = json_at(&app, "GET", &path, "human-test", Value::Null, 200).await;
+    assert_eq!(
+        response,
+        json!({
+            "basis":"confirmed_calendar_events", "timezone":"Asia/Shanghai",
+            "from_ms":0, "to_ms":at(300), "min_mins":30,
+            "slots":[
+                {"start_at_ms":at(30), "end_at_ms":at(90)},
+                {"start_at_ms":at(150), "end_at_ms":at(180)}
+            ]
+        })
+    );
+    let longer = json_at(
+        &app,
+        "GET",
+        &format!("{path}&min_mins=31"),
+        "agent-test",
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(longer["slots"], json!([response["slots"][0]]));
+    let covered = format!("/v1/free-slots?from_ms={}&to_ms={}", at(90), at(150));
+    let busy = json_at(&app, "GET", &covered, "agent-test", Value::Null, 200).await;
+    assert_eq!(busy["slots"], json!([]));
+    let mcp = json_at(
+        &app,
+        "POST",
+        "/mcp",
+        "agent-test",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"free_slots","arguments":{"from_ms":0,"to_ms":at(300)}
+        }}),
+        200,
+    )
+    .await;
+    assert_eq!(mcp["result"]["structuredContent"], response);
+    assert_eq!((cursor(), outbox(&db)), before);
+}
+
+#[tokio::test]
+async fn free_slots_use_the_actual_civil_boundaries_of_recurring_all_day_events() {
+    use aumn_cal::time;
+    let (_, app) = server();
+    let zone = time::zone("America/New_York").unwrap();
+    let at = |text| time::parse_in(text, &zone).unwrap();
+    let from = at("2027-03-12 23:00");
+    let to = at("2027-03-15 02:00");
+    // March 14 is a 23-hour day. The third occurrence is explicitly excluded.
+    json_at(
+        &app,
+        "POST",
+        "/v1/events",
+        "human-test",
+        json!({
+            "title":"Away", "all_day":true, "timezone":"America/New_York",
+            "start_date":"2027-03-13", "end_date":"2027-03-14",
+            "rrule":"RRULE:FREQ=DAILY;COUNT=3\nEXDATE;VALUE=DATE:20270315"
+        }),
+        201,
+    )
+    .await;
+    let path = format!("/v1/free-slots?from_ms={from}&to_ms={to}");
+    let response = json_at(&app, "GET", &path, "agent-test", Value::Null, 200).await;
+    assert_eq!(
+        response["slots"],
+        json!([
+            {"start_at_ms":from,"end_at_ms":at("2027-03-13 00:00")},
+            {"start_at_ms":at("2027-03-15 00:00"),"end_at_ms":to}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn free_slots_require_a_valid_bounded_window_and_minimum() {
+    let (_, app) = server();
+    for query in [
+        "from_ms=0",
+        "from_ms=0&to_ms=0",
+        "from_ms=0&to_ms=31708800000",
+        "from_ms=0&to_ms=60000&min_mins=0",
+        "from_ms=0&to_ms=60000&min_mins=1441",
+    ] {
+        let path = format!("/v1/free-slots?{query}");
+        json_at(&app, "GET", &path, "human-test", Value::Null, 400).await;
+    }
+    let path = "/v1/free-slots?from_ms=0&to_ms=60000&min_mins=1";
+    let empty = json_at(&app, "GET", path, "human-test", Value::Null, 200).await;
+    assert_eq!(empty["slots"], json!([{"start_at_ms":0,"end_at_ms":60000}]));
+    let too_short = "/v1/free-slots?from_ms=0&to_ms=59999&min_mins=1";
+    let short = json_at(&app, "GET", too_short, "agent-test", Value::Null, 200).await;
+    assert_eq!(short["slots"], json!([]));
+    assert_eq!(
+        send(&app, "GET", path, "feed-test", Value::Null).await.0,
+        403
+    );
+}
+
+#[tokio::test]
 async fn recurring_window_and_reminder_use_civil_time_and_exclude_start_boundary() {
     use aumn_cal::{time, views};
     let (db, app) = server();
@@ -747,6 +893,16 @@ async fn mcp_initializes_and_runs_tools_over_streamable_http() {
         200,
     )
     .await;
+    let free_slots = listing["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "free_slots")
+        .unwrap();
+    assert_eq!(
+        free_slots["inputSchema"]["required"],
+        json!(["from_ms", "to_ms"])
+    );
     assert!(
         listing["result"]["tools"]
             .as_array()
