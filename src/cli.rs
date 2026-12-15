@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, CONFIG_PATH, Config},
+    config::{self, Config},
     db,
     sync::oauth::OAuth,
     time, views,
@@ -13,6 +13,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{
     io::Write,
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,12 +22,22 @@ use url::{Position, Url};
 #[derive(Parser)]
 #[command(version, about = "Local calendar and personal todos")]
 pub struct Cli {
-    #[arg(long, global = true, env = "AUMN_CAL_CONFIG", default_value = CONFIG_PATH)]
-    config: PathBuf,
+    /// Named self-contained profile under <profiles-dir>/<profile>/
+    #[arg(long, global = true, env = "AUMN_CAL_PROFILE", conflicts_with = "config")]
+    profile: Option<String>,
+    /// Root directory containing self-contained profile directories (default: ~/.aumn/cal/profiles)
+    #[arg(long, global = true, env = "AUMN_CAL_PROFILES_DIR")]
+    profiles_dir: Option<PathBuf>,
+    /// Explicit path to cal.toml
+    #[arg(long, global = true, env = "AUMN_CAL_CONFIG", conflicts_with = "profile")]
+    config: Option<PathBuf>,
     #[arg(long, global = true, env = "AUMN_CAL_SOCKET", conflicts_with = "url")]
     socket: Option<PathBuf>,
     #[arg(long, global = true, env = "AUMN_CAL_URL", conflicts_with = "socket")]
     url: Option<Url>,
+    /// Explicit IANA timezone override (used when parsing local timestamps without --profile/--config)
+    #[arg(long, global = true, env = "AUMN_CAL_TIMEZONE")]
+    timezone: Option<String>,
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -35,6 +46,14 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Initialize a self-contained profile directory (cal.toml and secrets.env)
+    Init {
+        /// Loopback HTTP listen address for this profile (e.g. 127.0.0.1:18082)
+        #[arg(long)]
+        listen: SocketAddr,
+        #[arg(long, default_value = "Asia/Shanghai")]
+        timezone: String,
+    },
     Serve,
     Auth {
         #[command(subcommand)]
@@ -286,22 +305,103 @@ impl Cli {
         matches!(self.command, Command::Serve)
     }
 
+    fn resolve_config_path(&self) -> Result<Option<PathBuf>> {
+        if let Some(path) = &self.config {
+            ensure!(!path.as_os_str().is_empty(), "--config path cannot be empty");
+            return Ok(Some(path.clone()));
+        }
+        if let Some(profile) = &self.profile {
+            return Ok(Some(config::profile_config_path(
+                self.profiles_dir.as_deref(),
+                profile,
+            )?));
+        }
+        Ok(None)
+    }
+
     pub async fn run(self) -> Result<()> {
-        let config = Config::load(&self.config)?;
+        if let Command::Init {
+            listen,
+            ref timezone,
+        } = self.command
+        {
+            let config_path = self.resolve_config_path()?.context(
+                "explicit target required for `init`: pass --profile <NAME> (AUMN_CAL_PROFILE) or --config <PATH> (AUMN_CAL_CONFIG)",
+            )?;
+            let created = config::initialize_profile(&config_path, listen, timezone)?;
+            let mut stdout = std::io::stdout().lock();
+            if self.json {
+                serde_json::to_writer(
+                    &mut stdout,
+                    &json!({
+                        "profile_dir": created.profile_dir,
+                        "config": created.config_path,
+                        "secrets": created.secrets_path,
+                        "listen": created.listen.to_string(),
+                        "timezone": created.timezone,
+                    }),
+                )?;
+                writeln!(stdout)?;
+            } else {
+                writeln!(stdout, "{}", created.profile_dir.display())?;
+            }
+            return Ok(());
+        }
+
+        if let Some(tz) = &self.timezone {
+            time::zone(tz)?;
+        }
+
+        let maybe_config = self
+            .resolve_config_path()?
+            .map(|path| Config::load(&path))
+            .transpose()?;
+
         match self.command {
-            Command::Serve => return crate::server::serve(config).await,
+            Command::Init { .. } => unreachable!(),
+            Command::Serve => {
+                let config = maybe_config.context(
+                    "explicit target required for `serve`: pass --profile <NAME> (AUMN_CAL_PROFILE) or --config <PATH> (AUMN_CAL_CONFIG)",
+                )?;
+                return crate::server::serve(config).await;
+            }
             Command::Auth {
                 command: AuthCommand::Login { callback_port },
             } => {
+                let config = maybe_config.context(
+                    "explicit target required for `auth login`: pass --profile <NAME> (AUMN_CAL_PROFILE) or --config <PATH> (AUMN_CAL_CONFIG)",
+                )?;
                 let oauth = OAuth::new(config.google.clone(), config::http_client().build()?);
                 oauth.login(callback_port).await?;
                 println!("Google authorization saved.");
                 return Ok(());
             }
-            Command::Backup { ref destination } => return backup(&config.database, destination),
+            Command::Backup { ref destination } => {
+                let config = maybe_config.context(
+                    "explicit target required for `backup`: pass --profile <NAME> (AUMN_CAL_PROFILE) or --config <PATH> (AUMN_CAL_CONFIG)",
+                )?;
+                return backup(&config.database, destination);
+            }
             _ => {}
         }
-        let client = Client::new(&config, self.socket, self.url)?;
+
+        if maybe_config.is_none() && self.socket.is_none() && self.url.is_none() {
+            bail!(
+                "explicit target required: pass --profile <NAME> (AUMN_CAL_PROFILE), --config <PATH> (AUMN_CAL_CONFIG), --socket <PATH> (AUMN_CAL_SOCKET), or --url <URL> (AUMN_CAL_URL)"
+            );
+        }
+
+        let effective_tz = self
+            .timezone
+            .as_deref()
+            .or_else(|| maybe_config.as_ref().map(|c| c.timezone.as_str()));
+        let require_tz = || -> Result<&str> {
+            effective_tz.context(
+                "timezone required to parse local timestamps without --profile/--config: pass --timezone <IANA_TZ> (AUMN_CAL_TIMEZONE)",
+            )
+        };
+
+        let client = Client::new(maybe_config.as_ref(), self.socket, self.url)?;
         let data = match self.command {
             Command::Agenda {
                 tomorrow,
@@ -311,10 +411,10 @@ impl Cli {
                 ..
             } => {
                 let query = if tomorrow {
-                    let zone = time::zone(&config.timezone)?;
+                    let zone = time::zone(require_tz()?)?;
                     Some(views::day_window(&zone, db::now_ms(), 1)?)
                 } else if let (Some(from), Some(to)) = (from, to) {
-                    let zone = time::zone(&config.timezone)?;
+                    let zone = time::zone(require_tz()?)?;
                     Some((time::parse_in(&from, &zone)?, time::parse_in(&to, &zone)?))
                 } else {
                     None
@@ -431,7 +531,7 @@ impl Cli {
                     "source_ref": args.source_ref,
                 });
                 if let Some(eff) = args.effective_at {
-                    let zone = time::zone(&config.timezone)?;
+                    let zone = time::zone(require_tz()?)?;
                     body["effective_at_ms"] = json!(time::parse_in(&eff, &zone)?);
                 }
                 Client::send(
@@ -446,7 +546,7 @@ impl Cli {
                     .add(
                         Kind::Event,
                         false,
-                        args.event.body(args.common, &config.timezone)?,
+                        args.event.body(args.common, effective_tz)?,
                     )
                     .await?
             }
@@ -455,7 +555,7 @@ impl Cli {
                     .add(
                         Kind::Todo,
                         false,
-                        args.todo.body(args.common, &config.timezone)?,
+                        args.todo.body(args.common, effective_tz)?,
                     )
                     .await?
             }
@@ -468,11 +568,11 @@ impl Cli {
                 let input = match kind {
                     Kind::Event => {
                         ensure!(!todo.has_options(), "todo options require --kind todo");
-                        event.body(common, &config.timezone)?
+                        event.body(common, effective_tz)?
                     }
                     Kind::Todo => {
                         ensure!(!event.has_options(), "event options require --kind event");
-                        todo.body(common, &config.timezone)?
+                        todo.body(common, effective_tz)?
                     }
                     Kind::Goal | Kind::Tracking => {
                         bail!("proposals are only supported for --kind event or --kind todo")
@@ -561,8 +661,8 @@ impl EventOptions {
             || !self.reminders.is_empty()
     }
 
-    fn body(self, common: CommonArgs, default_zone: &str) -> Result<Value> {
-        let timezone = self.timezone.as_deref().unwrap_or(default_zone);
+    fn body(self, common: CommonArgs, default_zone: Option<&str>) -> Result<Value> {
+        let timezone = self.timezone.as_deref().or(default_zone);
         let start = self
             .start
             .as_deref()
@@ -576,7 +676,9 @@ impl EventOptions {
             .into()
         });
         let mut value = common.body();
-        value["timezone"] = json!(timezone);
+        if let Some(tz) = timezone {
+            value["timezone"] = json!(tz);
+        }
         value["all_day"] = json!(self.all_day);
         value["description"] = json!(self.description.unwrap_or_default());
         value["location"] = json!(self.location);
@@ -585,6 +687,9 @@ impl EventOptions {
         value["rrule"] = json!(self.rrule);
         value["reminders"] = json!(self.reminders);
         if self.all_day {
+            if let Some(tz) = timezone {
+                time::zone(tz)?;
+            }
             value["start_date"] = json!(time::date(start)?.to_string());
             value["end_date"] = json!(
                 self.end
@@ -594,7 +699,10 @@ impl EventOptions {
                     .map(|date| date.to_string())
             );
         } else {
-            let zone = time::zone(timezone)?;
+            let tz = timezone.context(
+                "timezone required for timed events without --profile/--config: pass --timezone <IANA_TZ> (AUMN_CAL_TIMEZONE)",
+            )?;
+            let zone = time::zone(tz)?;
             value["start_at_ms"] = json!(time::parse_in(start, &zone)?);
             value["end_at_ms"] = json!(
                 self.end
@@ -618,7 +726,7 @@ impl TodoOptions {
             || self.tracked_item_id.is_some()
     }
 
-    fn body(self, common: CommonArgs, timezone: &str) -> Result<Value> {
+    fn body(self, common: CommonArgs, timezone: Option<&str>) -> Result<Value> {
         let mut value = common.body();
         value["notes"] = json!(self.notes.unwrap_or_default());
         value["list_slug"] = json!(self.list.unwrap_or_else(|| "inbox".into()));
@@ -629,7 +737,12 @@ impl TodoOptions {
         if let Some(due) = self.due {
             match time::date(&due) {
                 Ok(date) => value["due_date"] = json!(date.to_string()),
-                Err(_) => value["due_at_ms"] = json!(time::parse_in(&due, &time::zone(timezone)?)?),
+                Err(_) => {
+                    let tz = timezone.context(
+                        "timezone required for timestamp --due without --profile/--config: pass --timezone <IANA_TZ> (AUMN_CAL_TIMEZONE)",
+                    )?;
+                    value["due_at_ms"] = json!(time::parse_in(&due, &time::zone(tz)?)?);
+                }
             }
         }
         Ok(value)
@@ -742,7 +855,7 @@ impl Request<'_> {
 }
 
 impl Client {
-    fn new(config: &Config, socket: Option<PathBuf>, url: Option<Url>) -> Result<Self> {
+    fn new(config: Option<&Config>, socket: Option<PathBuf>, url: Option<Url>) -> Result<Self> {
         let (transport, base) = if let Some(url) = url {
             ensure!(
                 url.scheme() == "https"
@@ -758,17 +871,22 @@ impl Client {
                 "CLI URL must not contain a query, fragment, or credentials"
             );
             (Transport::Http(config::http_client().build()?), url)
+        } else if let Some(socket) = socket {
+            (Transport::Unix(socket), "http://localhost".parse()?)
         } else {
+            let cfg = config.context("socket or profile config required")?;
             (
-                Transport::Unix(socket.unwrap_or_else(|| config.socket.clone())),
+                Transport::Unix(cfg.socket.clone()),
                 "http://localhost".parse()?,
             )
         };
-        let token = std::env::var("AUMN_CAL_TOKEN")
-            .ok()
-            .filter(|token| !token.is_empty())
-            .or_else(|| config.tokens.human.clone())
-            .or_else(|| config.tokens.agent.clone());
+        let env_nonempty = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+        let token = env_nonempty("AUMN_CAL_TOKEN")
+            .or_else(|| config.and_then(|c| c.cli_token.clone()))
+            .or_else(|| config.and_then(|c| c.tokens.human.clone()))
+            .or_else(|| config.and_then(|c| c.tokens.agent.clone()))
+            .or_else(|| env_nonempty("AUMN_CAL_HUMAN_TOKEN"))
+            .or_else(|| env_nonempty("AUMN_CAL_AGENT_TOKEN"));
         Ok(Self {
             transport,
             base,

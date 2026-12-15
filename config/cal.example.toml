@@ -1,6 +1,8 @@
+# Each profile runs as its own process and must specify an explicit loopback listen address.
 listen = "127.0.0.1:18082"
-socket = "/run/aumn-cal/cald.sock"
-database = "/var/lib/aumn-cal/cal.db"
+# Relative paths resolve inside this profile's directory (<profiles_dir>/<profile>/).
+socket = "cald.sock"
+database = "cal.db"
 timezone = "Asia/Shanghai"
 mcp_origins = ["https://cal.aumnertic.top"]
 
@@ -8,20 +10,20 @@ mcp_origins = ["https://cal.aumnertic.top"]
 enabled = false
 team_domain = "cool-hill-a857.cloudflareaccess.com"
 redirect_uri = "https://cal.aumnertic.top/auth/callback"
-allowed_emails = ["hznuzc@gmail.com"]
+allowed_emails = ["you@example.com"]
 session_ttl_hours = 720
-# OIDC client ID and secret come from AUMN_CAL_ACCESS_CLIENT_ID and
-# AUMN_CAL_ACCESS_CLIENT_SECRET.
+# OIDC client ID and secret come from process env or this profile's secrets.env:
+# AUMN_CAL_ACCESS_CLIENT_ID and AUMN_CAL_ACCESS_CLIENT_SECRET.
 
 [google]
 enabled = false
 calendar = "primary"
-oauth_file = "/var/lib/aumn-cal/google_oauth.json"
+oauth_file = "google_oauth.json"
 webhook_url = "https://cal.aumnertic.top/webhooks/google-cal"
 # Calendars mirrored down only and never written back, e.g. public holidays.
 # readonly_calendars = ["zh-cn.china#holiday@group.v.calendar.google.com"]
-# OAuth client ID and secret come from AUMN_CAL_GOOGLE_CLIENT_ID and
-# AUMN_CAL_GOOGLE_CLIENT_SECRET. Use a Google Desktop OAuth client.
+# OAuth client ID and secret come from process env or this profile's secrets.env:
+# AUMN_CAL_GOOGLE_CLIENT_ID and AUMN_CAL_GOOGLE_CLIENT_SECRET. Use a Google Desktop OAuth client.
 
 [google.task_lists]
 inbox = "@default"
@@ -32,5 +34,6 @@ inbox = "@default"
 enabled = false
 # url = "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json"
 
-# Set AUMN_CAL_HUMAN_TOKEN, AUMN_CAL_AGENT_TOKEN and AUMN_CAL_ICS_TOKEN
-# to distinct random secrets. Clients using a UDS still need their scoped token.
+# Put AUMN_CAL_HUMAN_TOKEN, AUMN_CAL_AGENT_TOKEN and AUMN_CAL_ICS_TOKEN in this
+# profile's secrets.env (mode 0600) as distinct random secrets.
+# Clients using a UDS still authenticate with their scoped token.
