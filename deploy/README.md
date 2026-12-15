@@ -1,49 +1,97 @@
-# 东京部署
+# 东京部署（自包含多 Profile）
 
-以下文件供东京机部署使用。配置、首次 Google 授权、域名切换和 Telegram 配对需要在目标环境验收。
+`aumn-cal` 采用**进程级多实例 + 自包含单目录 Profile** 部署模型，没有任何隐式全局配置或默认端口假设。每个 Profile 拥有独立的配置、密钥、SQLite 数据库、UDS 套接字、回环端口、Google OAuth 凭据与备份目录，可将不同 Profile 的 Web 端分别绑定到不同域名。
 
-## 服务与域名
+## 目录结构与服务模板
 
-本地发布包为 `target/aumn-cal-0.1.0-x86_64-unknown-linux-musl.tar.gz`，同目录有 `.sha256` 校验文件。包内包含静态 ELF、配置示例和本目录的部署文件。
+线上统一以 `/var/lib/aumn-cal/profiles/<profile>/` 作为自包含根目录（目录权限 `0710`，属主 `aumn-cal:aumn-cal`）：
 
-1. 将校验后的包经 Rex 传到东京机，解压到临时目录。也可以经 `rex -S gcp` 从源码构建 Linux release。创建 `aumn-cal` 系统用户及同名主组，安装二进制到 `/opt/aumn-cal/bin/aumn-cal`，链接为 `/usr/local/bin/aumn-cal`。
-2. 将 `config/cal.example.toml` 放到 `/etc/aumn-cal/cal.toml`，启用 `[access]` 并填写 Cloudflare Access 团队域、回调地址与授权邮箱。`secrets.env.example` 对应同目录的 `secrets.env`，由 root 管理并设为 `0600`，填写三种独立令牌及 Cloudflare Access SaaS OIDC 的 `AUMN_CAL_ACCESS_CLIENT_ID`、`AUMN_CAL_ACCESS_CLIENT_SECRET`。`StateDirectory` 和 `RuntimeDirectory` 由 systemd 创建。服务的 UDS 模式为 `0660`。
-3. 安装 `aumn-cal.service`、`aumn-cal-backup.service` 和 `aumn-cal-backup.timer` 到 `/etc/systemd/system/`。`backup.sh` 和 `reminders.sh` 分别装到 `/usr/local/libexec/aumn-cal/backup` 和 `/usr/local/libexec/aumn-cal/reminders`，模式为 `0755`。安装 `zstd`。执行 `systemctl daemon-reload` 和 `systemctl enable --now aumn-cal.service aumn-cal-backup.timer`。
-4. 将本目录 Caddy 站点块加入东京机现有配置。用 `caddy validate --config /etc/caddy/Caddyfile` 验证后重载 Caddy。Cloudflare 对 `cal.aumnertic.top` 配置 DNS-only A 记录 `35.213.32.212`。确认 Caddy 证书签发和 HTTPS `/healthz`。
-
-### 日常更新
-
-提交改动后在仓库根目录运行 `deploy/release.sh`（默认 SSH 主机 `gcp`）。脚本构建前端与 musl 二进制、打包、上传，并以 root 运行 `install-tokyo.sh`。安装脚本会重启服务，并确认运行中的进程就是新版本。
-
-## Google OAuth 首次授权
-
-在 Google Cloud 启用 `calendar-json.googleapis.com` 与 `tasks.googleapis.com`，发布 OAuth 同意屏幕并创建 Desktop 客户端。将客户端凭据写入受限的 `secrets.env`。用临时 systemd 服务以 `aumn-cal` 用户运行授权命令。
-
-```bash
-sudo systemd-run --wait --pty --collect --unit=aumn-cal-auth \
-  -p User=aumn-cal -p Group=aumn-cal \
-  -p EnvironmentFile=/etc/aumn-cal/secrets.env \
-  /usr/local/bin/aumn-cal --config /etc/aumn-cal/cal.toml auth login --callback-port 8765
+```text
+/var/lib/aumn-cal/profiles/
+├── personal/
+│   ├── cal.toml            # listen = "127.0.0.1:18082"、redirect_uri = "https://cal.aumnertic.top/auth/callback"
+│   ├── secrets.env         # 0600，本 Profile 专属的 3 个 Bearer Token、Access OIDC 与 Google OAuth 凭据
+│   ├── cal.db              # 0600，本 Profile 独立 SQLite WAL 数据库
+│   ├── cald.sock           # 0660，本 Profile 独立 Unix Domain Socket
+│   ├── google_oauth.json   # 0600，本 Profile 独立 Google Refresh Token
+│   └── backups/            # 0700，cal-personal-<UTC>.db.zst 快照
+└── work/
+    ├── cal.toml            # listen = "127.0.0.1:18083"、redirect_uri = "https://cal-work.aumnertic.top/auth/callback"
+    ├── secrets.env
+    ├── cal.db
+    ├── cald.sock
+    ├── google_oauth.json
+    └── backups/
 ```
 
-从 Mac 授权时，可用 Rex 转发本机的 8765 到东京的 8765，在本机浏览器打开命令打印的地址。凭据写到 `/var/lib/aumn-cal/google_oauth.json`，权限为 `0600`。
+systemd 使用模板单元按 Profile 实例隔离（通过 `ProtectSystem=strict` + `ReadWritePaths=/var/lib/aumn-cal/profiles/%i` 限制每个进程只能写自身 Profile 目录）：
+- `aumn-cal@<profile>.service`
+- `aumn-cal-backup@<profile>.service` 与 `aumn-cal-backup@<profile>.timer`
 
-在 `cal.toml` 确认日历、任务列表和 HTTPS Webhook URL 后设 `google.enabled = true` 并重启服务。检查 Calendar watch、两个 provider 的同步报告和手机修改回流。
+## 新增一个 Profile 与绑定独立域名
 
-## Agent 与提醒
+1. **初始化自包含 Profile 目录**（会自动创建 `cal.toml` 并生成 3 组随机 Bearer Token 写入 `0600` 的 `secrets.env`，不会覆盖已有文件）：
 
-安装 `aumn-agent-aumn-cal.conf` 到 `/etc/systemd/system/aumn-agent.service.d/aumn-cal.conf`。在 Agent 的环境中设置相同的 `AUMN_CAL_AGENT_TOKEN`，在 Agent 配置中启用下列设置，重载 systemd 后重启 Agent。
+   ```bash
+   sudo install -d -m 0710 -o aumn-cal -g aumn-cal /var/lib/aumn-cal /var/lib/aumn-cal/profiles
+   sudo -u aumn-cal /usr/local/bin/aumn-cal \
+     --profiles-dir /var/lib/aumn-cal/profiles \
+     --profile personal \
+     init --listen 127.0.0.1:18082 --timezone Asia/Shanghai
+   ```
+
+2. **配置 Web 域名与 Cloudflare Access OIDC**：
+   编辑 `/var/lib/aumn-cal/profiles/<profile>/cal.toml` 与同目录 `secrets.env`：
+   - 不同 Profile 必须使用**不同的回环端口**（例如 `personal` 用 `127.0.0.1:18082`，`work` 用 `127.0.0.1:18083`）；
+   - 在 `cal.toml` 启用 `[access]`，将 `redirect_uri`、`mcp_origins` 与（可选）`[google].webhook_url` 指向该 Profile 对应的域名；
+   - 在同目录 `secrets.env` 填入该域名对应的 `AUMN_CAL_ACCESS_CLIENT_ID`、`AUMN_CAL_ACCESS_CLIENT_SECRET`；
+   - 在 `/etc/caddy/Caddyfile` 为每个域名添加反代块（参见 [Caddyfile](Caddyfile)），重载 Caddy。浏览器侧会话使用 Host-only 的 `__Host-aumn_cal_session` Cookie，不同子域名之间天然隔离。
+
+3. **启动并启用定时备份**：
+
+   ```bash
+   sudo systemctl enable --now aumn-cal@personal.service aumn-cal-backup@personal.timer
+   ```
+
+### 日常发布更新
+
+发布脚本同样要求**显式指定要部署和验收的 Profile 列表**（不隐式猜测目标）：
+
+```bash
+deploy/release.sh gcp personal
+# 或同时发布多个 Profile：
+deploy/release.sh gcp personal work
+```
+
+`install-tokyo.sh` 会从每个指定 Profile 的 `cal.toml` 动态读取各自的 `listen` 与 `socket`，逐一重启 `aumn-cal@<profile>.service`、校验 HTTP `/healthz`、UDS 鉴权查询与 `cal-<profile>-*.db.zst` 在线快照完整性。
+
+## Google OAuth 首次授权（按 Profile 独立授权）
+
+每个 Profile 可绑定各自独立的 Google 账号与日历/任务列表。在对应 Profile 的 `secrets.env` 中填好 `AUMN_CAL_GOOGLE_CLIENT_ID` 与 `AUMN_CAL_GOOGLE_CLIENT_SECRET` 后执行：
+
+```bash
+sudo systemd-run --wait --pty --collect --unit=aumn-cal-auth-personal \
+  -p User=aumn-cal -p Group=aumn-cal \
+  /usr/local/bin/aumn-cal \
+  --profiles-dir /var/lib/aumn-cal/profiles \
+  --profile personal \
+  auth login --callback-port 8765
+```
+
+凭据会写入 `/var/lib/aumn-cal/profiles/personal/google_oauth.json`（权限 `0600`）。确认同步配置后将该 Profile 的 `google.enabled` 设为 `true` 并重启 `aumn-cal@personal.service`。
+
+## Agent 接入与提醒
+
+将 [aumn-agent-aumn-cal@.conf](aumn-agent-aumn-cal@.conf) 按需放入对应 Agent 服务目录（例如 `/etc/systemd/system/aumn-agent.service.d/aumn-cal-personal.conf`，将 `%i` 替换为具体 Profile 名或链接模板），并在该 Agent 配置中显式指向目标 Profile 的套接字与 `AUMN_CAL_AGENT_TOKEN`：
 
 ```toml
 [cal]
-uds_path = "/run/aumn-cal/cald.sock"
+uds_path = "/var/lib/aumn-cal/profiles/personal/cald.sock"
 reminder_hook = "/usr/local/libexec/aumn-cal/reminders"
 ```
 
-Agent 的原生 `cal` 走 UDS。日程与待办确认卡提交发卡版本，日程撤回提交确认返回的版本。提醒脚本直接调用同二进制 CLI，Agent 在实际投递前复核版本和触发时间。手动检查列表、快速记录、确认、撤回及提醒，查看 `aumn-cal sync status` 核实队列。
+提醒脚本支持通过 `AUMN_CAL_PROFILE` / `AUMN_CAL_SOCKET` / `AUMN_CAL_CONFIG` 环境变量或命令行参数（如 `/usr/local/libexec/aumn-cal/reminders personal`）显式指定目标 Profile。
 
 ## 备份
 
-备份任务每六小时执行 SQLite `VACUUM INTO`、zstd 压缩和校验，写入 `/var/lib/aumn-cal/backups/` 并保留 14 天。配置单独的 rclone 加密远端后，在 `secrets.env` 设置 `AUMN_CAL_BACKUP_REMOTE` 与 `RCLONE_CONFIG`。上传失败时保留本地归档，下一次运行重传。异地目标与凭据通过基础设施记录管理。
-
-`systemctl start aumn-cal-backup.service` 可验证备份。将快照解压到独立路径，使用 SQLite `PRAGMA integrity_check;` 检查并对照记录。恢复前先停止服务、保留现有数据库和 WAL，再将确认过的快照放回原路径。
+`aumn-cal-backup@<profile>.timer` 每 6 小时触发一次在线 `VACUUM INTO` + `zstd` 压缩校验，快照写入 `/var/lib/aumn-cal/profiles/<profile>/backups/cal-<profile>-<UTC>.db.zst` 并保留本地 14 天。若启用 `rclone` 异地上传，请在各自 `secrets.env` 中将 `AUMN_CAL_BACKUP_REMOTE` 指向带 Profile 子路径的远端（如 `aumn-cal-crypt:tokyo/personal`）。
