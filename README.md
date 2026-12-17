@@ -65,6 +65,15 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 
 启用 `[workdays]` 后，服务每 12 小时按 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 格式拉取当年与次年的国务院放假通知（次年未发布时返回 404，属正常情况），整年替换后只存放假日与调休上班日这些例外，其余日期按周一至周五上班的规则推算。请求遵循 `HTTPS_PROXY`。`GET /v1/workdays?from=YYYY-MM-DD&to=YYYY-MM-DD`（左闭右开，可省略）返回 `{date, off_day, name}`。网页在日、周、月视图和小月历上标出「休」「班」，并按实际是否上班给日期列铺底色。
 
+用 CLI 查询某天是否上班，或统计一段时间内的工作日数。日期区间为 `[from, to)`，最多 366 天：
+
+```bash
+aumn-cal workdays --date 2027-01-31
+aumn-cal workdays --from 2027-01-01 --to 2027-02-01 --json
+```
+
+结果包含 `working_days`、`days_off` 和逐日明细 `days`。命中例外的日期标为 `source: "notice"`，其余标为 `"weekday_fallback"`，按周一至周五上班推算。`fallback_days` 是推算的天数；接口不区分「该日无例外」与「当年通知尚未加载」，不能把推算值当成官方确认。
+
 东京部署、备份和 Agent 配置见 [deploy/README.md](deploy/README.md)。
 
 ## 许可
