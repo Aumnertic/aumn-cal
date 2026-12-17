@@ -1,9 +1,30 @@
 #!/usr/bin/env bash
 # Build the web UI and a static Linux binary, package it, and install it on the Tokyo host.
-# Usage: deploy/release.sh [ssh-host]   (default: gcp)
+# Usage: deploy/release.sh <ssh-host> <profile> [profile...]
+#    or: AUMN_CAL_PROFILES="personal work" deploy/release.sh [ssh-host]
 set -euo pipefail
 
 host=${1:-gcp}
+if [ "$#" -ge 1 ]; then
+    shift
+fi
+
+declare -a profiles=("$@")
+if [ "${#profiles[@]}" -eq 0 ] && [ -n "${AUMN_CAL_PROFILES:-}" ]; then
+    # shellcheck disable=SC2206
+    profiles=($AUMN_CAL_PROFILES)
+fi
+if [ "${#profiles[@]}" -eq 0 ]; then
+    echo "Explicit target profile(s) required: deploy/release.sh <ssh-host> <profile> [profile...]" >&2
+    exit 2
+fi
+for p in "${profiles[@]}"; do
+    if [[ ! "$p" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
+        echo "Invalid profile name: $p" >&2
+        exit 2
+    fi
+done
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
@@ -38,4 +59,4 @@ cp deploy/* "$stage/release/deploy/"
 
 ssh "$host" "rm -rf ~/$remote && mkdir -m 700 ~/$remote"
 scp -q "$stage/aumn-cal-release.tar.gz" "$stage/transfer.sha256" deploy/install-tokyo.sh "$host:$remote/"
-ssh "$host" "sudo bash ~/$remote/install-tokyo.sh \$HOME/$remote $revision"
+ssh "$host" "sudo bash ~/$remote/install-tokyo.sh \$HOME/$remote $revision ${profiles[*]}"

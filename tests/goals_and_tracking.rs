@@ -941,6 +941,9 @@ async fn mcp_cli_web_bundle_and_v3_migration_end_to_end() {
         let mut cmd = Command::new(bin);
         cmd.arg("--config")
             .arg(&config_path)
+            .env_remove("AUMN_CAL_PROFILE")
+            .env_remove("AUMN_CAL_PROFILES_DIR")
+            .env_remove("AUMN_CAL_CONFIG")
             .env_remove("AUMN_CAL_URL")
             .env_remove("AUMN_CAL_SOCKET")
             .env("AUMN_CAL_HUMAN_TOKEN", "human-test")

@@ -1,0 +1,20 @@
+[Unit]
+Description=Snapshot the aumn-cal SQLite database (%i)
+After=aumn-cal@%i.service
+ConditionPathExists=/var/lib/aumn-cal/profiles/%i/cal.toml
+
+[Service]
+Type=oneshot
+User=aumn-cal
+Group=aumn-cal
+Environment=AUMN_CAL_PROFILES_DIR=/var/lib/aumn-cal/profiles
+Environment=AUMN_CAL_PROFILE=%i
+EnvironmentFile=-/var/lib/aumn-cal/profiles/%i/secrets.env
+WorkingDirectory=/var/lib/aumn-cal/profiles/%i
+ExecStart=/usr/local/libexec/aumn-cal/backup
+ReadWritePaths=/var/lib/aumn-cal/profiles/%i
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

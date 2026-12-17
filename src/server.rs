@@ -746,6 +746,9 @@ impl Drop for SocketGuard {
 }
 
 pub async fn serve(config: Config) -> anyhow::Result<()> {
+    let listen = config
+        .listen
+        .context("listen address must be explicitly set in cal.toml for `serve`")?;
     for path in [&config.database, &config.socket] {
         if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
@@ -756,7 +759,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let lock = db::lock_file(&PathBuf::from(lock_path))?;
     lock.try_lock()
         .context("another aumn-cal daemon uses this database")?;
-    let tcp = TcpListener::bind(config.listen)
+    let tcp = TcpListener::bind(listen)
         .await
         .context("bind HTTP listener")?;
     let socket = config.socket.clone();

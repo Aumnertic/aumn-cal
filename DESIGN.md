@@ -207,26 +207,27 @@ CREATE INDEX idx_sync_outbox_due ON sync_outbox(next_retry_at_ms ASC, id ASC);
 - `POST /webhooks/google-cal` — 接收 Google Calendar `events.watch` 空包推送通知（校验 `X-Goog-Channel-ID` 与 `X-Goog-Channel-Token`，防抖 2s 后触发 `syncToken` 增量拉取）
 - `POST /mcp` — 无状态 Streamable HTTP MCP（供桌面端外部客户端使用）
 
-### 4.2 同二进制 CLI 子命令（供 Bash Hooks 与 Codex Worker 直接调用）
+### 4.2 同二进制 CLI 子命令（强制显式目标，供 Bash Hooks 与 Codex Worker 直接调用）
 
 ```bash
-aumn-cal serve --config /etc/aumn-cal/cal.toml
-aumn-cal auth login                                   # 完成 Google OAuth 授权并持久化凭据
-aumn-cal agenda --today --json                        # 一步查看今日日程 + 到期待办
-aumn-cal reminders --within-mins 15 --json            # 供提醒 Hook 探测即将触发事项
-aumn-cal todos --status todo --json                   # 查看待办清单
-aumn-cal add-event --title "组会" --start "2026-12-08 20:00" --end "2026-12-08 21:00" --json
-aumn-cal add-todo --title "交实验报告" --due "2026-12-11" --json
-aumn-cal propose --kind event --title "美赛答辩" --start "..." --source-ref "aumn-hub:1024" --json
-aumn-cal confirm <id> / complete <todo_id> / restore <event_id>
-aumn-cal sync now                                     # 手动立即触发一次 Google 双向同步对账
+aumn-cal --profile personal init --listen 127.0.0.1:18082
+aumn-cal --profile personal serve
+aumn-cal --profile personal auth login                # 完成该 Profile 独立的 Google OAuth 授权
+aumn-cal --profile personal agenda --today --json     # 一步查看今日日程 + 到期待办（也可 export AUMN_CAL_PROFILE=personal）
+aumn-cal --profile personal reminders --within-mins 15 --json
+aumn-cal --profile personal todos --status todo --json
+aumn-cal --profile personal add-event --title "组会" --start "2026-12-08 20:00" --end "2026-12-08 21:00" --json
+aumn-cal --profile personal add-todo --title "交实验报告" --due "2026-12-11" --json
+aumn-cal --profile personal propose --kind event --title "美赛答辩" --start "..." --source-ref "aumn-hub:1024" --json
+aumn-cal --profile personal confirm <id> / complete <todo_id> / restore <event_id>
+aumn-cal --profile personal sync now                  # 手动立即触发一次 Google 双向同步对账
 ```
 
 ---
 
-## 5. 东京 `tokyo` 部署约定
+## 5. 东京 `tokyo` 多 Profile 部署约定
 
-- 配置：`/etc/aumn-cal/{cal.toml, secrets.env}`；数据与 Google 凭据：`/var/lib/aumn-cal/{cal.db, google_oauth.json, backups/}`；套接字：`/run/aumn-cal/cald.sock`（`0660`，属组授权给 `aumn-agent` 访问）；二进制软链至 `/usr/local/bin/aumn-cal`。
-- 服务：`aumn-cal.service`（独立系统用户常驻）。
-- Caddy：`cal.aumnertic.top`（Cloudflare DNS 灰云 `DNS only` -> `35.213.32.212`）反代 `127.0.0.1:18082`（承接 Google Calendar `events.watch` Webhook、`.ics` 订阅与个人手机端 API）。
-- 备份：每 6 小时 `VACUUM INTO` + `zstd` 快照，保留本地 14 天并异地备份。
+- 自包含目录：线上统一位于 `/var/lib/aumn-cal/profiles/<profile>/`（本机默认 `~/.aumn/cal/profiles/<profile>/`，可由 `AUMN_CAL_PROFILES_DIR` / `--profiles-dir` 指定），目录内聚合 `cal.toml`、`secrets.env`（`0600`）、`cal.db`、`cald.sock`（`0660`）、`google_oauth.json`（`0600`）与 `backups/`；无任何隐式全局配置或默认端口回退。
+- 服务模板：`aumn-cal@<profile>.service` 与 `aumn-cal-backup@<profile>.timer`（`ReadWritePaths=/var/lib/aumn-cal/profiles/%i` 隔离每个进程的可写边界）。
+- 多域名 Web 绑定：不同 Profile 监听不同回环端口（如 `127.0.0.1:18082`、`127.0.0.1:18083`），由 Caddy 将不同域名分别反代到对应端口；前端采用同源相对路径请求，登录态采用 Host-only 的 `__Host-aumn_cal_session` Cookie，多域名天然隔离。
+- 备份：每个 Profile 每 6 小时独立执行 `VACUUM INTO` + `zstd` 快照（`cal-<profile>-*.db.zst`），保留本地 14 天并可同步至各自异地前缀。

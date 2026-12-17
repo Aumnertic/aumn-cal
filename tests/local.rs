@@ -813,6 +813,9 @@ fn real_cli_uses_unix_socket_and_online_backup() {
         process
             .arg("--config")
             .arg(&config)
+            .env_remove("AUMN_CAL_PROFILE")
+            .env_remove("AUMN_CAL_PROFILES_DIR")
+            .env_remove("AUMN_CAL_CONFIG")
             .env_remove("AUMN_CAL_URL")
             .env_remove("AUMN_CAL_SOCKET")
             .env("AUMN_CAL_HUMAN_TOKEN", "human-test")
@@ -974,4 +977,341 @@ async fn todos_must_use_a_configured_list() {
     )
     .await;
     assert_eq!(renamed["list_slug"], "todo");
+}
+
+#[test]
+fn cli_rejects_implicit_global_targets_and_isolates_self_contained_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let profiles_dir = temp.path().join("profiles");
+    let unrelated_cwd = temp.path().join("unrelated-cwd");
+    std::fs::create_dir_all(&unrelated_cwd).unwrap();
+    let bin = env!("CARGO_BIN_EXE_aumn-cal");
+
+    let clean_cmd = || {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&unrelated_cwd)
+            .env_remove("AUMN_CAL_PROFILE")
+            .env_remove("AUMN_CAL_PROFILES_DIR")
+            .env_remove("AUMN_CAL_CONFIG")
+            .env_remove("AUMN_CAL_SOCKET")
+            .env_remove("AUMN_CAL_URL")
+            .env_remove("AUMN_CAL_TIMEZONE")
+            .env_remove("AUMN_CAL_TOKEN")
+            .env_remove("AUMN_CAL_HUMAN_TOKEN")
+            .env_remove("AUMN_CAL_AGENT_TOKEN")
+            .env_remove("AUMN_CAL_ICS_TOKEN");
+        cmd
+    };
+
+    // 1. Implicit global calls without --profile / --config / --socket / --url must fail fast.
+    for args in [
+        &["serve"][..],
+        &["agenda", "--today", "--json"][..],
+        &["backup", "out.db"][..],
+        &["auth", "login"][..],
+        &["init", "--listen", "127.0.0.1:0"][..],
+    ] {
+        let out = clean_cmd().args(args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "command {args:?} unexpectedly succeeded without an explicit target"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("explicit target required"),
+            "unexpected stderr for {args:?}: {stderr}"
+        );
+    }
+
+    // 2. Invalid profile names (traversal, dots, leading punctuation) are rejected.
+    for bad in ["../escape", "a/b", "a.b", "-leading", "_leading"] {
+        let out = clean_cmd()
+            .args([
+                "--profiles-dir",
+                profiles_dir.to_str().unwrap(),
+                "--profile",
+                bad,
+                "init",
+                "--listen",
+                "127.0.0.1:0",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "bad profile {bad:?} should fail");
+    }
+
+    // 3. `serve` rejects a config without an explicit `listen` address (no implicit :18082).
+    let no_listen_dir = temp.path().join("no-listen");
+    std::fs::create_dir_all(&no_listen_dir).unwrap();
+    let no_listen_cfg = no_listen_dir.join("cal.toml");
+    std::fs::write(&no_listen_cfg, "timezone = \"Asia/Shanghai\"\n").unwrap();
+    let out = clean_cmd()
+        .arg("--config")
+        .arg(&no_listen_cfg)
+        .arg("serve")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("listen address must be explicitly set"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 4. Initialize two self-contained profiles ("personal" and "work") and run them concurrently
+    // from an unrelated working directory, relying solely on each profile's own secrets.env and relative paths.
+    for name in ["personal", "work"] {
+        let init = clean_cmd()
+            .args([
+                "--profiles-dir",
+                profiles_dir.to_str().unwrap(),
+                "--profile",
+                name,
+                "init",
+                "--listen",
+                "127.0.0.1:0",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            init.status.success(),
+            "init {name}: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let meta: Value = serde_json::from_slice(&init.stdout).unwrap();
+        assert_eq!(
+            meta["profile_dir"].as_str().unwrap(),
+            profiles_dir.join(name).to_str().unwrap()
+        );
+    }
+
+    // Re-running init on an existing profile refuses to clobber it.
+    let clobber = clean_cmd()
+        .args([
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+            "--profile",
+            "personal",
+            "init",
+            "--listen",
+            "127.0.0.1:0",
+        ])
+        .output()
+        .unwrap();
+    assert!(!clobber.status.success());
+
+    let profile_cmd = |name: &str| {
+        let mut cmd = clean_cmd();
+        cmd.arg("--profiles-dir")
+            .arg(&profiles_dir)
+            .arg("--profile")
+            .arg(name);
+        cmd
+    };
+
+    let _personal_daemon = Guard(
+        profile_cmd("personal")
+            .arg("serve")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let _work_daemon = Guard(
+        profile_cmd("work")
+            .arg("serve")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let personal_sock = profiles_dir.join("personal/cald.sock");
+    let work_sock = profiles_dir.join("work/cald.sock");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !personal_sock.exists() || !work_sock.exists() {
+        assert!(Instant::now() <= deadline, "profile UDS did not appear");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Nothing was leaked into unrelated_cwd.
+    assert!(!unrelated_cwd.join("cal.db").exists());
+    assert!(!unrelated_cwd.join("cald.sock").exists());
+
+    // Write distinct data into each profile via `--profile <name>`.
+    let p_todo = profile_cmd("personal")
+        .args(["add-todo", "--title", "Buy groceries", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        p_todo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&p_todo.stderr)
+    );
+    let w_todo = profile_cmd("work")
+        .args(["add-todo", "--title", "Quarterly review", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        w_todo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&w_todo.stderr)
+    );
+
+    let p_list: Value = serde_json::from_slice(
+        &profile_cmd("personal")
+            .args(["todos", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let w_list: Value = serde_json::from_slice(
+        &profile_cmd("work")
+            .args(["todos", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(p_list["todos"].as_array().unwrap().len(), 1);
+    assert_eq!(p_list["todos"][0]["title"], "Buy groceries");
+    assert_eq!(w_list["todos"].as_array().unwrap().len(), 1);
+    assert_eq!(w_list["todos"][0]["title"], "Quarterly review");
+
+    // Cross-profile token isolation: personal's human token cannot read work's socket.
+    let personal_secrets = aumn_cal::config::read_secrets_env(&profiles_dir.join("personal/secrets.env")).unwrap();
+    let personal_human = &personal_secrets["AUMN_CAL_HUMAN_TOKEN"];
+    let cross = clean_cmd()
+        .arg("--socket")
+        .arg(&work_sock)
+        .env("AUMN_CAL_TOKEN", personal_human)
+        .args(["todos", "--json"])
+        .output()
+        .unwrap();
+    assert!(!cross.status.success());
+    assert!(String::from_utf8_lossy(&cross.stderr).contains("HTTP 401"));
+
+    // Standalone `--socket` client mode works with explicit token, and requires `--timezone` for timed events.
+    let standalone_ok = clean_cmd()
+        .arg("--socket")
+        .arg(&personal_sock)
+        .env("AUMN_CAL_TOKEN", personal_human)
+        .args(["todos", "--json"])
+        .output()
+        .unwrap();
+    assert!(standalone_ok.status.success());
+
+    let missing_tz = clean_cmd()
+        .arg("--socket")
+        .arg(&personal_sock)
+        .env("AUMN_CAL_TOKEN", personal_human)
+        .args([
+            "add-event",
+            "--title",
+            "Sync",
+            "--start",
+            "2027-05-01 10:00",
+            "--end",
+            "2027-05-01 11:00",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing_tz.status.success());
+    assert!(String::from_utf8_lossy(&missing_tz.stderr).contains("timezone required"));
+
+    let with_tz = clean_cmd()
+        .arg("--socket")
+        .arg(&personal_sock)
+        .arg("--timezone")
+        .arg("Asia/Shanghai")
+        .env("AUMN_CAL_TOKEN", personal_human)
+        .args([
+            "add-event",
+            "--title",
+            "Sync",
+            "--start",
+            "2027-05-01 10:00",
+            "--end",
+            "2027-05-01 11:00",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        with_tz.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_tz.stderr)
+    );
+
+    // 5. Deploy scripts (reminders.sh and backup.sh) reject implicit global calls and target the explicit profile.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let reminders_sh = manifest_dir.join("deploy/reminders.sh");
+    let backup_sh = manifest_dir.join("deploy/backup.sh");
+
+    let rem_implicit = Command::new("sh")
+        .arg(&reminders_sh)
+        .current_dir(&unrelated_cwd)
+        .env("AUMN_CAL_BIN", bin)
+        .env_remove("AUMN_CAL_PROFILE")
+        .env_remove("AUMN_CAL_PROFILES_DIR")
+        .env_remove("AUMN_CAL_CONFIG")
+        .env_remove("AUMN_CAL_SOCKET")
+        .env_remove("AUMN_CAL_URL")
+        .output()
+        .unwrap();
+    assert!(!rem_implicit.status.success());
+
+    let rem_explicit = Command::new("sh")
+        .arg(&reminders_sh)
+        .arg("personal")
+        .current_dir(&unrelated_cwd)
+        .env("AUMN_CAL_BIN", bin)
+        .env("AUMN_CAL_PROFILES_DIR", &profiles_dir)
+        .output()
+        .unwrap();
+    assert!(
+        rem_explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rem_explicit.stderr)
+    );
+    let rem_json: Value = serde_json::from_slice(&rem_explicit.stdout).unwrap();
+    assert!(rem_json["reminders"].is_array());
+
+    let bak_implicit = Command::new("sh")
+        .arg(&backup_sh)
+        .current_dir(&unrelated_cwd)
+        .env("AUMN_CAL_BIN", bin)
+        .env_remove("AUMN_CAL_PROFILE")
+        .env_remove("AUMN_CAL_PROFILES_DIR")
+        .env_remove("AUMN_CAL_CONFIG")
+        .output()
+        .unwrap();
+    assert!(!bak_implicit.status.success());
+
+    if Command::new("zstd").arg("--version").output().is_ok() {
+        let bak_explicit = Command::new("sh")
+            .arg(&backup_sh)
+            .current_dir(&unrelated_cwd)
+            .env("AUMN_CAL_BIN", bin)
+            .env("AUMN_CAL_PROFILES_DIR", &profiles_dir)
+            .env("AUMN_CAL_PROFILE", "personal")
+            .output()
+            .unwrap();
+        assert!(
+            bak_explicit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&bak_explicit.stderr)
+        );
+        let archives: Vec<_> = std::fs::read_dir(profiles_dir.join("personal/backups"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("cal-personal-") && name.ends_with(".db.zst")
+            })
+            .collect();
+        assert_eq!(archives.len(), 1);
+    }
 }
