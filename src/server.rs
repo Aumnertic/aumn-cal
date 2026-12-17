@@ -76,6 +76,7 @@ impl App {
 pub fn router(app: App) -> Router {
     let api = Router::new()
         .route("/v1/agenda", get(agenda))
+        .route("/v1/free-slots", get(free_slots))
         .route("/v1/reminders/due", get(reminders))
         .route("/v1/events", get(list_events).post(add_event))
         .route("/v1/events/proposals", post(propose_event))
@@ -236,6 +237,15 @@ async fn agenda(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl 
     Ok(Json(
         app.db
             .run(move |db| views::agenda(db, query, &app.config.timezone))
+            .await?,
+    ))
+}
+
+async fn free_slots(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<impl IntoResponse> {
+    let query: views::FreeSlotsQuery = query(raw)?;
+    Ok(Json(
+        app.db
+            .run(move |db| views::free_slots(db, query, &app.config.timezone))
             .await?,
     ))
 }

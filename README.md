@@ -39,6 +39,7 @@ aumn-cal import-ics ~/infra/calendar/renewals.ics --source infra_renewal
 ## 数据契约
 
 - 时间窗左闭右开。时刻用 UTC epoch ms，全天用 `start_date/end_date`，结束日期不包含在事件中。`agenda` 默认返回当天确认的日程、未完成待办和当天到期的已完成待办。
+- `GET /v1/free-slots?from_ms=1801386000000&to_ms=1801414800000&min_mins=45` 或 MCP 工具 `free_slots` 查询指定时间窗（必填，最长 366 天）里的连续空档。`min_mins` 默认 30、范围 1–1440；返回的 `slots` 按时间排序，每段为左闭右开的 `start_at_ms` / `end_at_ms`。只扣除已确认且有时长的日程（含重复实例、全天与只读镜像），不扣除待办、提案和零时长提醒。结果仅反映当前日历记录，不预订时间，也不保证本人有空。
 - 提案走 `/v1/events/proposals` 和 `/v1/todos/proposals`。写入时可带 `external_id` 或 `Idempotency-Key`，按来源和资源类型去重。
 - PATCH 及状态切换需要当前 `version`。确认可附带 `patch`，所见字段与状态在同一事务生效。`/restore` 恢复当前版本产生前的日程快照，自己生成一个新版本。过期写入返回 HTTP 409 和当前版本。
 - 日程 PATCH 和状态切换可带 `Idempotency-Key`。同一身份用同一个键重试同一请求时，服务返回第一次成功提交的响应。复用该键提交不同请求时返回 HTTP 409。

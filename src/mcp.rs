@@ -126,6 +126,10 @@ const TOOLS: &[(&str, &str)] = &[
         "Read the confirmed agenda and optionally include todos. Defaults to today in the configured time zone.",
     ),
     (
+        "free_slots",
+        "Read maximal gaps between confirmed calendar events in [from_ms, to_ms), up to 366 days. Includes all-day events as busy; ignores todos and zero-duration events. Calendar coverage only, not guaranteed availability.",
+    ),
+    (
         "reminders",
         "List reminders whose trigger falls within the next few minutes.",
     ),
@@ -191,6 +195,11 @@ fn tools() -> Vec<Value> {
     TOOLS.iter().map(|(name, description)| {
         let (properties, required) = match *name {
             "agenda" => (json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},"include_todos":{"type":"boolean"}}), vec![]),
+            "free_slots" => (json!({
+                "from_ms":{"type":"integer","description":"Inclusive start in epoch milliseconds"},
+                "to_ms":{"type":"integer","description":"Exclusive end in epoch milliseconds"},
+                "min_mins":{"type":"integer","minimum":1,"maximum":1440,"default":30}
+            }), vec!["from_ms", "to_ms"]),
             "reminders" => (json!({"within_mins":{"type":"integer","minimum":0,"maximum":1440}}), vec![]),
             "events" => (json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},"status":{"type":"string"},
                 "source":{"type":"string"},"external_id":{"type":"string"}}), vec![]),
@@ -356,6 +365,7 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
             let lists = &app.config.google.task_lists;
             match name.as_str() {
                 "agenda" => encode(views::agenda(db, decode(args)?, zone)?),
+                "free_slots" => encode(views::free_slots(db, decode(args)?, zone)?),
                 "reminders" => Ok(
                     json!({"reminders":views::reminders(db, decode(args)?, zone, db::now_ms())?}),
                 ),
