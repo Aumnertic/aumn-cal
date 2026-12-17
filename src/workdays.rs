@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use tokio::task::JoinHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -87,7 +87,20 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Day> {
 /// changes advance the change clock, which wakes connected browsers.
 pub fn replace(db: &Db, year: i16, days: &[Day]) -> Result<bool> {
     db.write(|tx| {
-        if year_days(tx, year)? == days {
+        let stored = year_days(tx, year)?;
+        if stored == days {
+            return Ok(false);
+        }
+        // Compare only rows this notice can own. The upsert below ignores dates
+        // already covered by a newer notice, so they must not trigger SSE either.
+        let shadowed = tx
+            .prepare_cached("SELECT date FROM workdays WHERE year > ?1")?
+            .query_map([year], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        if stored
+            .iter()
+            .eq(days.iter().filter(|day| !shadowed.contains(&day.date)))
+        {
             return Ok(false);
         }
         let now = db::change_time(tx)?;
@@ -146,8 +159,12 @@ pub async fn refresh(
     settings: &Workdays,
     years: &[i16],
 ) -> bool {
+    // Apply newer corrections before older notices, so a withdrawn
+    // cross-year override falls back to the older entry in the same refresh.
+    let mut years = years.to_vec();
+    years.sort_unstable_by(|a, b| b.cmp(a));
     let mut ok = true;
-    for &year in years {
+    for year in years {
         let result = match fetch(client, settings, year).await {
             Ok(Some(days)) => {
                 let db = db.clone();

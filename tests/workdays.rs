@@ -132,3 +132,52 @@ async fn notices_replace_whole_years_and_serve_holidays_and_makeup_days() {
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn overlapping_notices_keep_the_newest_date_without_republishing_it() {
+    let older = json!({"year":2026, "days":[
+        {"name":"旧通知", "date":"2026-12-30", "isOffDay":false},
+        {"name":"旧通知", "date":"2026-12-31", "isOffDay":false}
+    ]});
+    let newer = json!({"year":2027, "days":[
+        {"name":"新通知", "date":"2026-12-31", "isOffDay":true}
+    ]});
+    let notices: Notices = Arc::new(Mutex::new(vec![
+        ("2026.json".into(), older),
+        ("2027.json".into(), newer),
+    ]));
+    let (base, _remote) = listen(
+        Router::new()
+            .route("/{file}", axum::routing::get(notice))
+            .with_state(notices.clone()),
+    )
+    .await;
+    let settings = Workdays {
+        enabled: true,
+        url: format!("{base}/{{year}}.json"),
+    };
+    let client = reqwest::Client::new();
+    let db = Db::open(":memory:".as_ref()).unwrap();
+
+    assert!(workdays::refresh(&db, &client, &settings, &[2026, 2027]).await);
+    let expected = vec![
+        ("2026-12-30".into(), false, "旧通知".into()),
+        ("2026-12-31".into(), true, "新通知".into()),
+    ];
+    assert_eq!(all(&db), expected);
+    let before = change_clock(&db);
+    // A change hidden by the newer notice also does not change what clients see.
+    notices.lock().unwrap()[0].1["days"][1]["name"] = json!("旧通知修订");
+    assert!(workdays::refresh(&db, &client, &settings, &[2026, 2027]).await);
+    assert_eq!(all(&db), expected);
+    assert_eq!(change_clock(&db), before);
+
+    // A correction withdraws the override: restore the older day this cycle.
+    notices.lock().unwrap()[1].1["days"] = json!([]);
+    assert!(workdays::refresh(&db, &client, &settings, &[2026, 2027]).await);
+    assert_eq!(
+        all(&db)[1],
+        ("2026-12-31".into(), false, "旧通知修订".into())
+    );
+    assert!(change_clock(&db) > before);
+}
