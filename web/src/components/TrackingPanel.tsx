@@ -16,6 +16,7 @@ import {
   ArrowUpRight,
   Check,
   Clock,
+  Close,
   LinkIcon,
   Search,
   Target,
@@ -242,7 +243,7 @@ export function TrackingPanel() {
                 onClick={() => applyTrackingFilters(statusFilter, goalFilter, "")}
                 aria-label="清除搜索"
               >
-                ×
+                <Close />
               </button>
             )}
           </div>
@@ -281,8 +282,7 @@ export function TrackingPanel() {
           {filtered.length === 0 ? (
             <div className="board-empty-list">
               <Timeline />
-              <p>{query ? "没有匹配的跟踪事项" : "当前筛选下暂无事项"}</p>
-              {items.length === 0 && <small>可在对话中让 Agent 建立或跟进开放事项</small>}
+              <p>{query ? "没有匹配的跟踪事项" : "暂无跟踪事项"}</p>
             </div>
           ) : (
             <ul className="board-cards">
@@ -329,17 +329,7 @@ export function TrackingPanel() {
         {!activeItem ? (
           <div className="board-detail-empty">
             <Timeline />
-            {items.length === 0 ? (
-              <>
-                <h2>跨会话事项跟踪看板</h2>
-                <p>持续呈现未闭环开放问题的最新结论、状态原因与来源证据时间线。可在对话中让 Agent 建立或跟进跟踪事项。</p>
-              </>
-            ) : (
-              <>
-                <h2>{query ? "没有匹配的跟踪事项" : "当前筛选下暂无跟踪事项"}</h2>
-                <p>可切换左侧状态、目标归属或清除搜索条件查看已有事项。</p>
-              </>
-            )}
+            <h2>{query ? "没有匹配的跟踪事项" : "暂无跟踪事项"}</h2>
           </div>
         ) : (
           <div className="detail-scroll" ref={detailScrollRef}>

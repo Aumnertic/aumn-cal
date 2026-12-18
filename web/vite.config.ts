@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The Rust binary embeds exactly four files (see src/web.rs), so the build
+// The Rust binary embeds the static web assets (see src/web.rs), so the build
 // must emit one script and one stylesheet with stable names.
 export default defineConfig({
   plugins: [react()],

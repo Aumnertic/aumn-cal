@@ -30,6 +30,10 @@ pub async fn mark() -> impl IntoResponse {
     asset("image/svg+xml", include_bytes!("../web/dist/cal-mark.svg"))
 }
 
+pub async fn backdrop() -> impl IntoResponse {
+    asset("image/jpeg", include_bytes!("../web/dist/cal-backdrop.jpg"))
+}
+
 fn asset(mime: &'static str, body: &'static [u8]) -> impl IntoResponse {
     (
         [

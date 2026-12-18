@@ -82,7 +82,10 @@ function InboxButton() {
             exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
             transition={{ type: "spring", stiffness: 520, damping: 36 }}
           >
-            <p className="inbox-hint">来自 Agent 的提案，确认后才会进入日历与待办。</p>
+            <div className="inbox-head">
+              <span>待确认</span>
+              <span>{count}</span>
+            </div>
             <ul>
               <AnimatePresence initial={false}>
                 {events.filter((e) => e.tentative).map((e) => (
@@ -125,6 +128,12 @@ export function Toolbar() {
   const openTodos = useCal(
     (s) => s.todos.filter((t) => t.status === "todo" && !t.parent_id).length + s.todoProposals.length,
   );
+  const doneTodos = useCal(
+    (s) => s.todos.filter((t) => t.status === "done" && !t.parent_id).length,
+  );
+  const totalTodos = useCal(
+    (s) => s.todos.filter((t) => (t.status === "todo" || t.status === "done") && !t.parent_id).length,
+  );
   const activeTracks = useCal((s) => s.trackedItems.filter((t) => t.status === "active").length);
   const activeGoals = useCal((s) => s.goals.filter((g) => g.status === "active").length);
 
@@ -156,25 +165,28 @@ export function Toolbar() {
           <>
             <h1>
               <span>待办清单</span>
-              <small>Todos</small>
             </h1>
-            <span className="toolbar-range">个人收件箱、子任务与排期清单</span>
+            {totalTodos > 0 && (
+              <span className="toolbar-range">{doneTodos} / {totalTodos} 已完成</span>
+            )}
           </>
         ) : surface === "tracking" ? (
           <>
             <h1>
               <span>事项跟踪</span>
-              <small>Tracking</small>
             </h1>
-            <span className="toolbar-range">开放问题态势与进展时间线 · 由 Agent 同步维护</span>
+            {activeTracks > 0 && (
+              <span className="toolbar-range">{activeTracks} 项进行中</span>
+            )}
           </>
         ) : (
           <>
             <h1>
               <span>目标面板</span>
-              <small>Goals</small>
             </h1>
-            <span className="toolbar-range">长期目标、关键里程碑与推进态势 · 由 Agent 同步维护</span>
+            {activeGoals > 0 && (
+              <span className="toolbar-range">{activeGoals} 项进行中</span>
+            )}
           </>
         )}
       </div>

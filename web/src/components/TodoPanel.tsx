@@ -16,7 +16,7 @@ import { dayLabel, dueDay, dueLabel, localParts, relativeDay, today } from "../t
 import type { Goal, SidebarTab, Todo, TrackedItem } from "../types";
 import { HORIZON_LABEL } from "./categories";
 import { Checkbox } from "./Checkbox";
-import { ArrowUpRight, Check, Close, Plus, Target, Timeline, Trash } from "./Icons";
+import { ArrowUpRight, Check, ChevronRight, Close, Plus, Target, Timeline, Trash } from "./Icons";
 
 const rowMotion = {
   layout: "position" as const,
@@ -353,19 +353,48 @@ function TodosSidebarContent() {
     />
   );
 
+  const doneCount = groups.done.length;
+  const openCount =
+    groups.overdue.length + groups.today.length + groups.later.length + groups.anytime.length;
+  const totalCount = openCount + doneCount;
+  const circumference = 43.98;
+  const ratio = totalCount > 0 ? doneCount / totalCount : 0;
+
   return (
     <>
-      <form className="quick-add" onSubmit={submit}>
-        <span className="quick-ring" aria-hidden="true" />
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="添加待办，回车保存"
-          aria-label="新待办标题"
-          disabled={!ready || busy}
-          autoComplete="off"
-        />
-      </form>
+      <div className="todo-top-bar">
+        <form className="quick-add" onSubmit={submit}>
+          <span className="quick-ring" aria-hidden="true" />
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="添加待办…"
+            aria-label="新待办标题"
+            disabled={!ready || busy}
+            autoComplete="off"
+          />
+        </form>
+        {ready && (
+          <div className="progress-badge" aria-label={`已完成 ${doneCount} / ${totalCount}`}>
+            <svg className="progress-ring" viewBox="0 0 18 18" aria-hidden="true">
+              <circle cx="9" cy="9" r="7" fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="1.9" />
+              <circle
+                className="progress-ring-arc"
+                cx="9"
+                cy="9"
+                r="7"
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={circumference * (1 - ratio)}
+              />
+            </svg>
+            <span>{doneCount} / {totalCount}</span>
+          </div>
+        )}
+      </div>
       {lists.length > 1 && (
         <div className="list-pills" role="tablist" aria-label="待办列表筛选">
           <button
@@ -417,11 +446,11 @@ function TodosSidebarContent() {
             {groups.anytime.map((todo) => renderRow(todo))}
           </Group>
         )}
-        {empty && <p className="panel-empty">全部完成，今天可以轻松一点。</p>}
+        {empty && <p className="panel-empty">暂无待办事项</p>}
         {groups.done.length > 0 && (
           <motion.section layout="position" className="todo-group done-group">
             <button type="button" className="group-toggle" aria-expanded={showDone} onClick={() => setShowDone((v) => !v)}>
-              <motion.span animate={{ rotate: showDone ? 90 : 0 }} className="caret">›</motion.span>
+              <motion.span animate={{ rotate: showDone ? 90 : 0 }} className="caret"><ChevronRight /></motion.span>
               已完成<span>{groups.done.length}</span>
             </button>
             <AnimatePresence initial={false}>
@@ -466,7 +495,6 @@ function TrackingSidebarContent() {
       {openItems.length === 0 && ready ? (
         <div className="panel-empty">
           <p>暂无进行中的跟踪事项</p>
-          <small>可在对话中让 Agent 建立或跟进事项</small>
         </div>
       ) : (
         <ul className="side-cards">
@@ -535,7 +563,6 @@ function GoalsSidebarContent() {
       {openGoals.length === 0 && ready ? (
         <div className="panel-empty">
           <p>暂无进行中的目标</p>
-          <small>可在对话中让 Agent 创建或规划目标</small>
         </div>
       ) : (
         <ul className="side-cards">

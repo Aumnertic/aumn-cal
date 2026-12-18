@@ -114,6 +114,7 @@ pub fn router(app: App) -> Router {
         .route("/cal.css", get(web::css))
         .route("/cal.js", get(web::javascript))
         .route("/cal-mark.svg", get(web::mark))
+        .route("/cal-backdrop.jpg", get(web::backdrop))
         .route("/auth/login", get(auth_login))
         .route("/auth/callback", get(auth_callback))
         .route("/auth/session", get(auth_session))
