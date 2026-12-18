@@ -43,7 +43,9 @@ export function AccessGate() {
             exit={{ opacity: 0, y: -12, scale: 0.98 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
           >
-            <img src="/cal-mark.svg" width="44" height="44" alt="" />
+            <span className="gate-mark">
+              <img src="/cal-mark.svg" width="28" height="28" alt="" />
+            </span>
             <h1>连接 Cal</h1>
             <p>{notice || "使用 Cloudflare Access 验证授权邮箱后进入。"}</p>
             <a href={reloginUrl} className="btn primary block">使用 Cloudflare Access 登录</a>

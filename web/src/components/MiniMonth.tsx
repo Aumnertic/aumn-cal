@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useCal, setState } from "../store";
-import { displayEvents, selectDay } from "../actions";
-import { addMonths, daysFrom, dayOfMonth, monday, monthOf, occurs, today, WEEKDAYS, yearOf } from "../time";
+import { selectDay } from "../actions";
+import { addMonths, DAY_MS, daysFrom, dayOfMonth, localParts, monday, monthOf, occurs, today, WEEKDAYS, yearOf } from "../time";
 import { ChevronLeft, ChevronRight } from "./Icons";
 
 export function MiniMonth() {
@@ -9,14 +9,34 @@ export function MiniMonth() {
   const day = useCal((s) => s.day);
   const mode = useCal((s) => s.mode);
   const events = useCal((s) => s.events);
-  const proposals = useCal((s) => s.eventProposals);
+  const todos = useCal((s) => s.todos);
   const workdays = useCal((s) => s.workdays);
   const now = today();
   const days = useMemo(() => daysFrom(monday(mini), 42), [mini]);
+
+  // Sparse, realistic activity markers strictly on in-month past/today dates with real records.
   const busy = useMemo(() => {
-    const all = displayEvents(events, proposals);
-    return new Set(days.filter((d) => all.some((e) => occurs(e, d))));
-  }, [days, events, proposals]);
+    const monthPrefix = mini.slice(0, 7);
+    const meaningfulEvents = events.filter(
+      (e) =>
+        !e.tentative &&
+        e.end_at_ms - e.start_at_ms <= 5 * DAY_MS &&
+        !/FREQ=DAILY/i.test(e.rrule ?? ""),
+    );
+    const completedDates = new Set<string>();
+    for (const t of todos) {
+      if (t.status !== "done") continue;
+      if (t.completed_at_ms != null) completedDates.add(localParts(t.completed_at_ms).date);
+      else if (t.due_date) completedDates.add(t.due_date);
+    }
+    return new Set(
+      days.filter((d) => {
+        if (d.slice(0, 7) !== monthPrefix || d > now) return false;
+        return completedDates.has(d) || meaningfulEvents.some((e) => occurs(e, d));
+      }),
+    );
+  }, [days, events, todos, mini, now]);
+
   const week = monday(day);
 
   return (
