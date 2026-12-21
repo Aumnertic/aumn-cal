@@ -5,7 +5,7 @@ import { inspectGoal, inspectTodo, inspectTracking } from "../actions";
 import { dayLabel, dueLabel, localParts, relativeDay, today } from "../time";
 import type { Goal, Todo } from "../types";
 import { CATEGORY_LABEL, HORIZONS, HORIZON_LABEL, PRIORITY_LABEL } from "./categories";
-import { ArrowUpRight, Check, Flag, Search, Target, Timeline } from "./Icons";
+import { ArrowUpRight, Check, Close, Flag, Search, Target, Timeline } from "./Icons";
 
 const GOAL_STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "active", label: "进行中" },
@@ -188,7 +188,7 @@ export function GoalPanel() {
                 onClick={() => applyFilters(statusFilter, horizonFilter, "")}
                 aria-label="清除搜索"
               >
-                ×
+                <Close />
               </button>
             )}
           </div>
@@ -225,8 +225,7 @@ export function GoalPanel() {
           {filtered.length === 0 ? (
             <div className="board-empty-list">
               <Target />
-              <p>{query ? "没有匹配的目标" : "当前筛选下暂无目标"}</p>
-              {goals.length === 0 && <small>可在对话中让 Agent 创建或拆解阶段目标</small>}
+              <p>{query ? "没有匹配的目标" : "暂无目标"}</p>
             </div>
           ) : (
             <ul className="board-cards">
@@ -278,17 +277,7 @@ export function GoalPanel() {
         {!activeGoal ? (
           <div className="board-detail-empty">
             <Target />
-            {goals.length === 0 ? (
-              <>
-                <h2>目标与关键进展看板</h2>
-                <p>汇总阶段目标、关键里程碑、关联跟踪事项与日常待办的整体推进态势。可在对话中让 Agent 创建或更新目标。</p>
-              </>
-            ) : (
-              <>
-                <h2>{query ? "没有匹配的目标" : "当前筛选下暂无目标"}</h2>
-                <p>可切换左侧状态、时间周期维度或清除搜索条件查看已有目标。</p>
-              </>
-            )}
+            <h2>{query ? "没有匹配的目标" : "暂无目标"}</h2>
           </div>
         ) : (
           <div className="detail-scroll" ref={detailScrollRef} data-category={activeGoal.category}>

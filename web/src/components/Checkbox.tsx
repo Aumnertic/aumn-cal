@@ -7,7 +7,7 @@ interface Props {
   tone?: string;
 }
 
-/** Round checkbox whose tick draws itself in. */
+/** Concentric Liquid Glass checkbox with a single clean animated checkmark. */
 export function Checkbox({ checked, onChange, label, tone }: Props) {
   return (
     <button
@@ -16,22 +16,16 @@ export function Checkbox({ checked, onChange, label, tone }: Props) {
       data-checked={checked}
       aria-pressed={checked}
       aria-label={label}
-      style={tone ? { "--tone": tone } as React.CSSProperties : undefined}
+      style={tone ? ({ "--tone": tone } as React.CSSProperties) : undefined}
       onClick={(event) => { event.stopPropagation(); onChange(); }}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <svg viewBox="0 0 18 18" aria-hidden="true">
-        <motion.circle
-          cx="9" cy="9" r="7.5"
-          initial={false}
-          animate={{ scale: checked ? [1, 1.18, 1] : 1 }}
-          transition={{ duration: 0.28 }}
-        />
+      <svg viewBox="0 0 16 16" aria-hidden="true">
         <motion.path
-          d="M5.4 9.3 7.8 11.6 12.6 6.6"
+          d="M3.5 8.4 6.6 11.4 12.5 4.8"
           initial={false}
           animate={{ pathLength: checked ? 1 : 0, opacity: checked ? 1 : 0 }}
-          transition={{ duration: 0.22, ease: "easeOut", delay: checked ? 0.06 : 0 }}
+          transition={{ duration: 0.2, ease: "easeOut" }}
         />
       </svg>
     </button>

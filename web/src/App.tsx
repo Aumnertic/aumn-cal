@@ -29,8 +29,10 @@ function Brand() {
   const connection = useCal((s) => s.connection);
   return (
     <div className="brand">
-      <img src="/cal-mark.svg" width="24" height="24" alt="" />
-      <span>Cal</span>
+      <span className="brand-mark">
+        <img src="/cal-mark.svg" width="17" height="17" alt="" />
+      </span>
+      <span className="brand-name">Cal</span>
       <button
         type="button"
         className="conn"
@@ -111,22 +113,38 @@ export function App() {
   }, []);
   const authenticated = useCal((s) => s.authenticated);
   const authChecked = useCal((s) => s.authChecked);
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const tile = (e.target as HTMLElement).closest?.<HTMLElement>(
+      ".now-card, .side-track-card, .side-goal-card, .board-item-card",
+    );
+    if (!tile) return;
+    const r = tile.getBoundingClientRect();
+    tile.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    tile.style.setProperty("--my", `${e.clientY - r.top}px`);
+  };
+
   return (
-    <div className="app" data-locked={authChecked && !authenticated}>
-      <aside className="sidebar">
-        <Brand />
-        <NowCard />
-        <TodoPanel />
-        <MiniMonth />
-      </aside>
-      <main className="main">
-        <Toolbar />
-        <MainSurface />
-      </main>
-      <EventCard />
-      <Editor />
-      <Toast />
-      <AccessGate />
-    </div>
+    <>
+      <div className="wallpaper-stage" aria-hidden="true">
+        <img className="wallpaper-img" src="/cal-backdrop.jpg" alt="" />
+      </div>
+      <div className="wallpaper-scrim" aria-hidden="true" />
+      <div className="app" data-locked={authChecked && !authenticated} onPointerMove={onPointerMove}>
+        <aside className="sidebar">
+          <Brand />
+          <NowCard />
+          <TodoPanel />
+          <MiniMonth />
+        </aside>
+        <main className="main">
+          <Toolbar />
+          <MainSurface />
+        </main>
+        <EventCard />
+        <Editor />
+        <Toast />
+        <AccessGate />
+      </div>
+    </>
   );
 }
