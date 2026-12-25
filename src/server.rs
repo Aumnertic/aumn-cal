@@ -99,6 +99,11 @@ pub fn router(app: App) -> Router {
         .route("/v1/sync/stream", get(change_stream))
         .route("/v1/recurrence/expand", post(recurrence_expand))
         .route("/v1/recurrence/itip", post(recurrence_itip))
+        .route("/v1/caldav/accounts", get(caldav_list_accounts).post(caldav_add_account))
+        .route("/v1/caldav/reconcile", post(caldav_reconcile))
+        .route("/v1/caldav/conflicts", get(caldav_conflicts))
+        .route("/v1/caldav/subscriptions", get(caldav_list_subscriptions).post(caldav_add_subscription))
+        .route("/v1/caldav/subscriptions/{id}/poll", post(caldav_poll_subscription))
         .route(
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -769,6 +774,76 @@ async fn recurrence_itip(
         input,
         &app.config.timezone,
     )?))
+}
+
+async fn caldav_list_accounts(State(app): State<App>) -> Result<impl IntoResponse> {
+    let accounts = app.db.run(crate::caldav_sync::list_accounts).await?;
+    Ok(Json(json!({ "accounts": accounts })))
+}
+
+async fn caldav_add_account(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::caldav_sync::NewCalDavAccount>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let created = app
+        .db
+        .run(move |db| crate::caldav_sync::create_account(db, input))
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn caldav_reconcile(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::caldav_sync::ReconcileCollectionRequest>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let resp = app
+        .db
+        .run(move |db| crate::caldav_sync::handle_reconcile_payload(db, input, &app.config.timezone))
+        .await?;
+    app.sync.changed();
+    Ok(Json(resp))
+}
+
+async fn caldav_conflicts(State(app): State<App>) -> Result<impl IntoResponse> {
+    let conflicts = app
+        .db
+        .run(|db| crate::caldav_sync::list_conflicts(db, 100))
+        .await?;
+    Ok(Json(json!({ "conflicts": conflicts })))
+}
+
+async fn caldav_list_subscriptions(State(app): State<App>) -> Result<impl IntoResponse> {
+    let subs = app.db.run(crate::caldav_sync::list_subscriptions).await?;
+    Ok(Json(json!({ "subscriptions": subs })))
+}
+
+async fn caldav_add_subscription(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::caldav_sync::NewIcalSubscription>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let sub = app
+        .db
+        .run(move |db| crate::caldav_sync::register_subscription(db, input))
+        .await?;
+    Ok((StatusCode::CREATED, Json(sub)))
+}
+
+async fn caldav_poll_subscription(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let outcome =
+        crate::caldav_sync::poll_subscription_http(&app.db, &id, &app.config.timezone).await?;
+    app.sync.changed();
+    Ok(Json(outcome))
 }
 
 struct SocketGuard {
