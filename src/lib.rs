@@ -8,6 +8,7 @@ pub mod events;
 pub mod goals;
 pub mod ics;
 pub mod mcp;
+pub mod recurrence;
 pub mod server;
 pub mod sync;
 pub mod time;

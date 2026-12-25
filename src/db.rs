@@ -16,14 +16,34 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        let connection =
+        let mut last_err = None;
+        for attempt in 0..5u64 {
+            match Self::try_open_once(path) {
+                Ok(db) => return Ok(db),
+                Err(err) => {
+                    let busy = err
+                        .downcast_ref::<rusqlite::Error>()
+                        .is_some_and(is_transient_lock_error);
+                    if !busy || attempt == 4 {
+                        return Err(err);
+                    }
+                    last_err = Some(err);
+                    std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to open {}", path.display())))
+    }
+
+    fn try_open_once(path: &Path) -> anyhow::Result<Self> {
+        let mut connection =
             Connection::open(path).with_context(|| format!("open {}", path.display()))?;
-        connection.busy_timeout(Duration::from_secs(3))?;
+        connection.busy_timeout(Duration::from_secs(10))?;
         connection.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;",
         )?;
-        connection.set_prepared_statement_cache_capacity(64);
-        let tx = connection.unchecked_transaction()?;
+        connection.set_prepared_statement_cache_capacity(96);
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > 5 {
             anyhow::bail!("unsupported cal.db schema version {version}");
@@ -163,4 +183,17 @@ pub fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .mode(0o600)
         .open(path)
+}
+
+fn is_transient_lock_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
+                ..
+            },
+            _
+        )
+    )
 }

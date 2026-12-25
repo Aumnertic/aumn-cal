@@ -135,9 +135,9 @@ pub fn reminders(db: &Db, query: ReminderQuery, timezone: &str, now: i64) -> Res
     if within > 1_440 {
         return Err(Error::invalid("within_mins must be at most 1440"));
     }
-    let cutoff = now + i64::from(within) * time::MINUTE_MS;
+    let cutoff = now.saturating_add(i64::from(within) * time::MINUTE_MS);
     // Keep recently triggered reminders visible across retries and a missed hook tick.
-    let from = now - 5 * time::MINUTE_MS;
+    let from = now.saturating_sub(5 * time::MINUTE_MS);
     let max_offset: u32 = db.read(|conn| {
         Ok(conn.query_row(
         "SELECT coalesce(max(max_reminder_min),0) FROM calendar_events WHERE status='confirmed'",
@@ -145,11 +145,14 @@ pub fn reminders(db: &Db, query: ReminderQuery, timezone: &str, now: i64) -> Res
     )?)
     })?;
     let mut reminders = Vec::new();
+    let to_bound = cutoff
+        .saturating_add(i64::from(max_offset) * time::MINUTE_MS)
+        .saturating_add(1);
     for occurrence in events::range(
         db,
         &EventQuery::default(),
         from,
-        cutoff + i64::from(max_offset) * time::MINUTE_MS + 1,
+        to_bound,
     )? {
         let event = occurrence.event;
         let start = event.fields.start();

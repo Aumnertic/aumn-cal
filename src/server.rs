@@ -34,7 +34,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
     convert::Infallible,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -97,6 +97,8 @@ pub fn router(app: App) -> Router {
         .route("/v1/sync", get(changes).post(sync_now))
         .route("/v1/workdays", get(list_workdays))
         .route("/v1/sync/stream", get(change_stream))
+        .route("/v1/recurrence/expand", post(recurrence_expand))
+        .route("/v1/recurrence/itip", post(recurrence_itip))
         .route(
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -748,11 +750,40 @@ async fn feed(State(app): State<App>, Path(token): Path<String>) -> Result<impl 
     ))
 }
 
-struct SocketGuard(PathBuf);
+async fn recurrence_expand(
+    State(app): State<App>,
+    Input(input): Input<crate::recurrence::ExpandRequest>,
+) -> Result<impl IntoResponse> {
+    let report = app
+        .db
+        .run(move |db| crate::recurrence::handle_expand(db, input, &app.config.timezone))
+        .await?;
+    Ok(Json(report))
+}
+
+async fn recurrence_itip(
+    State(app): State<App>,
+    Input(input): Input<crate::recurrence::ItipBatchRequest>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(crate::recurrence::handle_itip_batch(
+        input,
+        &app.config.timezone,
+    )?))
+}
+
+struct SocketGuard {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|meta| {
+            meta.file_type().is_socket() && meta.dev() == self.device && meta.ino() == self.inode
+        }) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -789,7 +820,12 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         Err(error) => return Err(error).context("inspect Unix socket"),
     }
     let uds = UnixListener::bind(&socket).context("bind Unix listener")?;
-    let _socket = SocketGuard(socket.clone());
+    let sock_meta = std::fs::symlink_metadata(&socket).context("stat bound Unix socket")?;
+    let _socket = SocketGuard {
+        path: socket.clone(),
+        device: sock_meta.dev(),
+        inode: sock_meta.ino(),
+    };
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))?;
 
     let db = Db::open(&config.database)?;
