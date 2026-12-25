@@ -189,6 +189,42 @@ const TOOLS: &[(&str, &str)] = &[
         "tracking_action",
         "Apply a version-checked edit, complete, pause, reopen, or cancel to a tracked item.",
     ),
+    (
+        "morning_briefing",
+        "Generate a structured and Markdown morning executive briefing covering workday status, today's agenda, conflicts, focus slots, urgent todos, active goals, and stalled tracking.",
+    ),
+    (
+        "evening_briefing",
+        "Generate an evening wrap-up briefing summarizing completed todos, pending proposals, active goal rollups, and tomorrow's first commitment.",
+    ),
+    (
+        "deadline_watchdog",
+        "Scan upcoming/overdue deadlines (T-72h/24h/4h/1h), schedule overlaps, behind-pace goals, and stalled tracked items.",
+    ),
+    (
+        "temporal_context",
+        "Compile a KV-cache-friendly token-budgeted <temporal_context> system-prompt grounding block.",
+    ),
+    (
+        "auto_schedule_plan",
+        "Run the constraint-based DAG + circadian focus time-blocking solver across unscheduled todos, habits, and free slots.",
+    ),
+    (
+        "auto_schedule_what_if",
+        "Simulate hypothetical extra tasks or meetings and synthesize overload remediation options.",
+    ),
+    (
+        "expand_recurrence",
+        "Expand an RFC 5545/7529 recurring event or raw VCALENDAR across [from_ms, to_ms).",
+    ),
+    (
+        "pending_wakeups",
+        "List pending proactive wakeup envelopes queued for aumn-agent.",
+    ),
+    (
+        "resolve_wakeup",
+        "Acknowledge or snooze a proactive wakeup envelope by wakeup_id.",
+    ),
 ];
 
 fn tools() -> Vec<Value> {
@@ -286,6 +322,56 @@ fn tools() -> Vec<Value> {
                   "action":{"enum":["edit","complete","close","pause","reopen","resume","cancel"]},
                   "patch":{"type":"object"},"note":{"type":"string"},"reason":{"type":"string"}}),
                 vec!["id","version","action"],
+            ),
+            "morning_briefing" | "evening_briefing" => (
+                json!({"date":{"type":"string","format":"date"},
+                  "min_focus_slot_mins":{"type":"integer","minimum":15,"maximum":480},
+                  "stalled_tracking_days":{"type":"integer","minimum":1,"maximum":90}}),
+                vec![],
+            ),
+            "deadline_watchdog" => (
+                json!({"horizon_hours":{"type":"integer","minimum":1,"maximum":336},
+                  "stalled_tracking_days":{"type":"integer","minimum":1,"maximum":90},
+                  "enqueue_outbox":{"type":"boolean"},
+                  "now_ms":{"type":"integer"}}),
+                vec![],
+            ),
+            "temporal_context" => (
+                json!({"max_tokens":{"type":"integer","minimum":120,"maximum":8000},
+                  "lookahead_hours":{"type":"integer","minimum":4,"maximum":168},
+                  "include_proposals":{"type":"boolean"},
+                  "now_ms":{"type":"integer"},
+                  "cache_bucket_mins":{"type":"integer","minimum":1,"maximum":60}}),
+                vec![],
+            ),
+            "auto_schedule_plan" => (
+                json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                  "include_unscheduled_todos":{"type":"boolean"},
+                  "default_todo_duration_mins":{"type":"integer","minimum":10,"maximum":480},
+                  "include_stored_habits":{"type":"boolean"},
+                  "extra_tasks":{"type":"array","items":{"type":"object"}}}),
+                vec!["from_ms","to_ms"],
+            ),
+            "auto_schedule_what_if" => (
+                json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                  "include_unscheduled_todos":{"type":"boolean"},
+                  "hypothetical":{"type":"object"}}),
+                vec!["from_ms","to_ms","hypothetical"],
+            ),
+            "expand_recurrence" => (
+                json!({"event_id":{"type":"string"},"ics":{"type":"string"},
+                  "from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                  "max_instances":{"type":"integer","minimum":1,"maximum":10000},
+                  "include_cancelled":{"type":"boolean"}}),
+                vec!["from_ms","to_ms"],
+            ),
+            "pending_wakeups" => (
+                json!({"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                vec![],
+            ),
+            "resolve_wakeup" => (
+                json!({"wakeup_id":{"type":"string"},"snooze_mins":{"type":"integer","minimum":1,"maximum":10080}}),
+                vec!["wakeup_id"],
             ),
             _ => unreachable!(),
         };
@@ -478,6 +564,67 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
                     } else {
                         encode(tracking::action(db, &id, &action, request)?)
                     }
+                }
+                "morning_briefing" => encode(crate::agent_bridge::generate_briefing(
+                    db,
+                    crate::agent_bridge::BriefingEdition::Morning,
+                    decode(args)?,
+                    zone,
+                    db::now_ms(),
+                )?),
+                "evening_briefing" => encode(crate::agent_bridge::generate_briefing(
+                    db,
+                    crate::agent_bridge::BriefingEdition::Evening,
+                    decode(args)?,
+                    zone,
+                    db::now_ms(),
+                )?),
+                "deadline_watchdog" => encode(crate::agent_bridge::run_watchdog_scan(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "temporal_context" => encode(crate::agent_bridge::build_temporal_prompt_context(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "auto_schedule_plan" => encode(crate::auto_scheduler::build_plan_from_db(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "auto_schedule_what_if" => encode(crate::auto_scheduler::run_what_if_from_db(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "expand_recurrence" => encode(crate::recurrence::handle_expand(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "pending_wakeups" => {
+                    let q: crate::agent_bridge::WakeupListQuery = decode(args)?;
+                    let list = crate::agent_bridge::list_due_wakeups(
+                        db,
+                        db::now_ms(),
+                        q.limit.unwrap_or(50),
+                    )?;
+                    Ok(json!({ "wakeups": list, "stats": crate::agent_bridge::outbox_stats(db)? }))
+                }
+                "resolve_wakeup" => {
+                    #[derive(Deserialize)]
+                    struct ResolveArgs {
+                        wakeup_id: String,
+                        snooze_mins: Option<u32>,
+                    }
+                    let r: ResolveArgs = decode(args)?;
+                    let updated = match r.snooze_mins {
+                        Some(m) => crate::agent_bridge::snooze_wakeup(db, &r.wakeup_id, m)?,
+                        None => crate::agent_bridge::ack_wakeup(db, &r.wakeup_id)?,
+                    };
+                    encode(updated)
                 }
                 _ => Err(Error::NotFound("tool")),
             }

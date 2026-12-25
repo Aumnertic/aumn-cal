@@ -1,4 +1,5 @@
 pub mod access;
+pub mod agent_bridge;
 pub mod auth;
 pub mod auto_scheduler;
 pub mod caldav_sync;

@@ -109,6 +109,14 @@ pub fn router(app: App) -> Router {
         .route("/v1/scheduler/what-if", post(scheduler_what_if))
         .route("/v1/scheduler/habits", get(scheduler_list_habits).post(scheduler_add_habit))
         .route("/v1/scheduler/habits/{id}", axum::routing::delete(scheduler_delete_habit))
+        .route("/v1/bridge/briefing/morning", get(bridge_morning_briefing))
+        .route("/v1/bridge/briefing/evening", get(bridge_evening_briefing))
+        .route("/v1/bridge/watchdog", post(bridge_watchdog))
+        .route("/v1/bridge/context", get(bridge_temporal_context))
+        .route("/v1/bridge/hub/ingest", post(bridge_hub_ingest))
+        .route("/v1/bridge/wakeups", get(bridge_list_wakeups))
+        .route("/v1/bridge/wakeups/{id}/ack", post(bridge_ack_wakeup))
+        .route("/v1/bridge/commands", post(bridge_execute_commands))
         .route(
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -918,6 +926,147 @@ async fn scheduler_delete_habit(
         .run(move |db| crate::auto_scheduler::delete_habit(db, &id))
         .await?;
     Ok(Json(json!({ "deleted": true })))
+}
+
+async fn bridge_morning_briefing(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::agent_bridge::BriefingQuery = query(raw)?;
+    let briefing = app
+        .db
+        .run(move |db| {
+            crate::agent_bridge::generate_briefing(
+                db,
+                crate::agent_bridge::BriefingEdition::Morning,
+                q,
+                &app.config.timezone,
+                db::now_ms(),
+            )
+        })
+        .await?;
+    Ok(Json(briefing))
+}
+
+async fn bridge_evening_briefing(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::agent_bridge::BriefingQuery = query(raw)?;
+    let briefing = app
+        .db
+        .run(move |db| {
+            crate::agent_bridge::generate_briefing(
+                db,
+                crate::agent_bridge::BriefingEdition::Evening,
+                q,
+                &app.config.timezone,
+                db::now_ms(),
+            )
+        })
+        .await?;
+    Ok(Json(briefing))
+}
+
+async fn bridge_watchdog(
+    State(app): State<App>,
+    Input(input): Input<crate::agent_bridge::WatchdogScanOptions>,
+) -> Result<impl IntoResponse> {
+    let report = app
+        .db
+        .run(move |db| crate::agent_bridge::run_watchdog_scan(db, input, &app.config.timezone))
+        .await?;
+    Ok(Json(report))
+}
+
+async fn bridge_temporal_context(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::agent_bridge::TemporalContextQuery = query(raw)?;
+    let ctx = app
+        .db
+        .run(move |db| {
+            crate::agent_bridge::build_temporal_prompt_context(db, q, &app.config.timezone)
+        })
+        .await?;
+    Ok(Json(ctx))
+}
+
+async fn bridge_hub_ingest(
+    State(app): State<App>,
+    Input(input): Input<crate::agent_bridge::HubBatchIngestRequest>,
+) -> Result<impl IntoResponse> {
+    let report = app
+        .db
+        .run(move |db| {
+            crate::agent_bridge::ingest_hub_events_batch(
+                db,
+                &input.consumer_key,
+                &input.events,
+                &app.config.timezone,
+                &app.config.google.task_lists,
+            )
+        })
+        .await?;
+    app.sync.changed();
+    Ok(Json(report))
+}
+
+async fn bridge_list_wakeups(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::agent_bridge::WakeupListQuery = query(raw)?;
+    let payload = app
+        .db
+        .run(move |db| {
+            let items = crate::agent_bridge::list_due_wakeups(
+                db,
+                db::now_ms(),
+                q.limit.unwrap_or(50),
+            )?;
+            let stats = crate::agent_bridge::outbox_stats(db)?;
+            Ok(json!({ "wakeups": items, "stats": stats }))
+        })
+        .await?;
+    Ok(Json(payload))
+}
+
+async fn bridge_ack_wakeup(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Input(body): Input<crate::agent_bridge::WakeupAckBody>,
+) -> Result<impl IntoResponse> {
+    let updated = app
+        .db
+        .run(move |db| match body.snooze_mins {
+            Some(mins) => crate::agent_bridge::snooze_wakeup(db, &id, mins),
+            None => crate::agent_bridge::ack_wakeup(db, &id),
+        })
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn bridge_execute_commands(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::agent_bridge::AgentCommandBatchRequest>,
+) -> Result<impl IntoResponse> {
+    let resp = app
+        .db
+        .run(move |db| {
+            crate::agent_bridge::execute_agent_command_batch(
+                db,
+                input,
+                actor,
+                &app.config.timezone,
+                &app.config.google.task_lists,
+            )
+        })
+        .await?;
+    app.sync.changed();
+    Ok(Json(resp))
 }
 
 struct SocketGuard {
