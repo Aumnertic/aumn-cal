@@ -22,6 +22,7 @@ pub struct Import {
 
 struct Parsed {
     uid: String,
+    recurrence_exdate: Option<(String, i64)>,
     status: String,
     fields: EventFields,
 }
@@ -30,6 +31,50 @@ struct Property<'a> {
     name: &'a str,
     parameters: &'a str,
     value: &'a str,
+}
+
+fn split_parameters(raw: &str) -> Vec<&str> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    for (idx, ch) in raw.char_indices() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch == ';' && !quoted {
+            parts.push(&raw[start..idx]);
+            start = idx + 1;
+        }
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
+fn decode_rfc6868(input: &str) -> String {
+    if !input.contains('^') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '^' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('^') => out.push('^'),
+                Some('\'') => out.push('"'),
+                Some(other) => {
+                    out.push('^');
+                    out.push(other);
+                }
+                None => out.push('^'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 impl<'a> Property<'a> {
@@ -43,6 +88,9 @@ impl<'a> Property<'a> {
                 char == ':' && !quoted
             })
             .ok_or_else(|| Error::invalid("invalid iCalendar content line"))?;
+        if quoted {
+            return Err(Error::invalid("unterminated quoted parameter in iCalendar line"));
+        }
         let (left, value) = (&line[..split], &line[split + 1..]);
         let (name, parameters) = left.split_once(';').unwrap_or((left, ""));
         Ok(Self {
@@ -52,22 +100,26 @@ impl<'a> Property<'a> {
         })
     }
 
-    fn parameter(&self, name: &str) -> Option<&str> {
-        self.parameters
-            .split(';')
+    fn parameter(&self, name: &str) -> Option<String> {
+        split_parameters(self.parameters)
+            .into_iter()
             .filter_map(|item| item.split_once('='))
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.trim_matches('"'))
+            .map(|(_, value)| decode_rfc6868(value.trim_matches('"')))
     }
 }
 
 fn parse(input: &str, timezone: &str, source: &str) -> Result<Vec<Parsed>> {
     let mut lines = Vec::<String>::new();
-    for line in input
+    for raw_line in input
         .trim_start_matches('\u{feff}')
         .lines()
         .filter(|line| !line.is_empty())
     {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
         if let Some(part) = line.strip_prefix([' ', '\t']) {
             lines
                 .last_mut()
@@ -77,60 +129,126 @@ fn parse(input: &str, timezone: &str, source: &str) -> Result<Vec<Parsed>> {
             lines.push(line.into());
         }
     }
-    let mut stack = Vec::new();
-    let mut events = Vec::new();
+    let mut stack = Vec::<String>::new();
+    let mut raw_events = Vec::new();
     let mut properties = Vec::new();
     let mut alarms = Vec::new();
-    let mut uids = BTreeSet::new();
     for line in &lines {
         let prop = Property::parse(line)?;
         match prop.name.to_ascii_uppercase().as_str() {
             "BEGIN" => {
-                if stack.is_empty() && prop.value != "VCALENDAR" {
+                let comp = prop.value.trim().to_ascii_uppercase();
+                if stack.is_empty() && comp != "VCALENDAR" {
                     return Err(Error::invalid("expected BEGIN:VCALENDAR"));
                 }
-                stack.push(prop.value);
+                stack.push(comp);
             }
             "END" => {
-                if stack.pop() != Some(prop.value) {
+                let comp = prop.value.trim().to_ascii_uppercase();
+                if stack.pop().as_deref() != Some(comp.as_str()) {
                     return Err(Error::invalid("mismatched iCalendar component"));
                 }
-                if prop.value == "VEVENT" && stack == ["VCALENDAR"] {
+                if comp == "VEVENT" && stack.iter().map(String::as_str).eq(["VCALENDAR"]) {
                     let event = parse_event(&properties, &alarms, timezone, source)?;
-                    if !uids.insert(event.uid.clone()) {
-                        return Err(Error::invalid("duplicate VEVENT UID in import"));
-                    }
-                    events.push(event);
+                    raw_events.push(event);
                     properties.clear();
                     alarms.clear();
                 }
             }
-            _ if stack == ["VCALENDAR", "VEVENT"] => properties.push(prop),
-            "TRIGGER" if stack == ["VCALENDAR", "VEVENT", "VALARM"] => {
-                if prop.parameter("RELATED") != Some("END")
-                    && let Some(input) = prop.value.strip_prefix('-')
-                {
-                    let seconds = duration(input)?;
-                    if seconds % 60 == 0 {
-                        alarms.push(u32::try_from(seconds / 60).map_err(Error::invalid)?);
+            _ if stack.iter().map(String::as_str).eq(["VCALENDAR", "VEVENT"]) => {
+                properties.push(prop);
+            }
+            "TRIGGER"
+                if stack
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["VCALENDAR", "VEVENT", "VALARM"]) =>
+            {
+                let related_end = prop
+                    .parameter("RELATED")
+                    .is_some_and(|rel| rel.eq_ignore_ascii_case("END"));
+                if !related_end {
+                    let trimmed = prop.value.trim();
+                    if let Some(neg) = trimmed.strip_prefix('-') {
+                        let seconds = duration(neg)?;
+                        if seconds % 60 == 0 {
+                            alarms.push(u32::try_from(seconds / 60).map_err(Error::invalid)?);
+                        }
+                    } else if let Ok(seconds) = duration(trimmed)
+                        && seconds == 0
+                    {
+                        alarms.push(0);
                     }
                 }
             }
             _ => {}
         }
     }
-    if !stack.is_empty() || events.is_empty() {
+    if !stack.is_empty() || raw_events.is_empty() {
         return Err(Error::invalid(
             "expected a complete calendar containing VEVENTs",
         ));
     }
+
+    // Reconcile detached RECURRENCE-ID overrides against master VEVENTs in the same feed.
+    let mut masters = BTreeMap::<String, usize>::new();
+    let mut seen_uids = BTreeSet::<String>::new();
+    let mut events = Vec::<Parsed>::with_capacity(raw_events.len());
+    let mut detached = Vec::<Parsed>::new();
+
+    for event in raw_events {
+        if event.recurrence_exdate.is_some() {
+            detached.push(event);
+        } else {
+            if !seen_uids.insert(event.uid.clone()) {
+                return Err(Error::invalid("duplicate VEVENT UID in import"));
+            }
+            if event.fields.rrule.is_some() {
+                masters.insert(event.uid.clone(), events.len());
+            }
+            events.push(event);
+        }
+    }
+
+    for mut child in detached {
+        let (exdate_line, rec_ms) = child.recurrence_exdate.take().expect("checked detached");
+        let Some(&master_idx) = masters.get(&child.uid) else {
+            return Err(Error::invalid(
+                "detached VEVENTs in imported feeds require EXDATE and their own UID",
+            ));
+        };
+        let master = &mut events[master_idx];
+        let mut rrule = master.fields.rrule.clone().unwrap_or_default();
+        if !rrule.is_empty() {
+            rrule.push('\n');
+        }
+        rrule.push_str(&exdate_line);
+        let master_tz = master
+            .fields
+            .timezone
+            .clone()
+            .unwrap_or_else(|| timezone.to_owned());
+        master.fields.rrule = Some(rrule);
+        master.fields.validate(&master_tz)?;
+
+        let derived_uid = format!("{}#recurrence-{rec_ms}", child.uid);
+        events::idempotency_id(Some(derived_uid.clone()))?;
+        if !seen_uids.insert(derived_uid.clone()) {
+            return Err(Error::invalid("duplicate RECURRENCE-ID override in import"));
+        }
+        if child.status != "cancelled" {
+            child.uid = derived_uid;
+            events.push(child);
+        }
+    }
+
     Ok(events)
 }
 
 fn parse_event(
     properties: &[Property<'_>],
     alarms: &[u32],
-    timezone: &str,
+    default_timezone: &str,
     source: &str,
 ) -> Result<Parsed> {
     let get = |name: &str| {
@@ -141,18 +259,47 @@ fn parse_event(
     let text = |name: &str| get(name).map(|p| unescape(p.value));
     let uid = text("UID").ok_or_else(|| Error::invalid("VEVENT requires UID"))?;
     events::idempotency_id(Some(uid.clone()))?;
-    if get("RECURRENCE-ID").is_some() {
-        return Err(Error::invalid(
-            "detached VEVENTs in imported feeds require EXDATE and their own UID",
-        ));
-    }
     let start = get("DTSTART").ok_or_else(|| Error::invalid("VEVENT requires DTSTART"))?;
     let end = get("DTEND");
-    let all_day = start.parameter("VALUE") == Some("DATE") || start.value.len() == 8;
-    let timezone = start
+    let all_day = start
+        .parameter("VALUE")
+        .is_some_and(|v| v.eq_ignore_ascii_case("DATE"))
+        || start.value.len() == 8;
+    let raw_tz = start
         .parameter("TZID")
-        .or_else(|| start.value.ends_with('Z').then_some("UTC"))
-        .unwrap_or(timezone);
+        .or_else(|| start.value.ends_with('Z').then(|| "UTC".to_owned()))
+        .unwrap_or_else(|| default_timezone.to_owned());
+    let resolved_zone = time::zone(&raw_tz)?;
+    let timezone = resolved_zone
+        .iana_name()
+        .unwrap_or_else(|| time::canonical_tz_name(&raw_tz));
+
+    let recurrence_exdate = if let Some(rec_prop) = get("RECURRENCE-ID") {
+        let rec_all_day = rec_prop
+            .parameter("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE"))
+            || rec_prop.value.len() == 8;
+        if rec_all_day {
+            let d = date(rec_prop.value)?;
+            let ms = time::midnight(d, &resolved_zone)?;
+            Some((format!("EXDATE;VALUE=DATE:{}", rec_prop.value.trim()), ms))
+        } else {
+            let ms = date_time(rec_prop, timezone)?;
+            let ex_line = if let Some(tzid) = rec_prop.parameter("TZID") {
+                let tz_obj = time::zone(&tzid)?;
+                let canon = tz_obj
+                    .iana_name()
+                    .unwrap_or_else(|| time::canonical_tz_name(&tzid));
+                format!("EXDATE;TZID={canon}:{}", rec_prop.value.trim())
+            } else {
+                format!("EXDATE:{}", rec_prop.value.trim())
+            };
+            Some((ex_line, ms))
+        }
+    } else {
+        None
+    };
+
     let mut fields = EventFields {
         title: text("SUMMARY").unwrap_or_else(|| "(untitled)".into()),
         description: text("DESCRIPTION").unwrap_or_default(),
@@ -232,25 +379,27 @@ fn parse_event(
         fields.rrule = Some(recurrence.join("\n"));
     }
     fields.validate(timezone)?;
-    let status = match get("STATUS").map(|prop| prop.value) {
-        Some("CANCELLED") => "cancelled",
-        Some("TENTATIVE") => "tentative",
+    let status = match get("STATUS").map(|prop| prop.value.trim().to_ascii_uppercase()) {
+        Some(s) if s == "CANCELLED" => "cancelled",
+        Some(s) if s == "TENTATIVE" => "tentative",
         _ => "confirmed",
     }
     .into();
     Ok(Parsed {
         uid,
+        recurrence_exdate,
         fields,
         status,
     })
 }
 
 fn date(input: &str) -> Result<jiff::civil::Date> {
-    jiff::civil::Date::strptime("%Y%m%d", input).map_err(Error::invalid)
+    jiff::civil::Date::strptime("%Y%m%d", input.trim()).map_err(Error::invalid)
 }
 
 fn date_time(prop: &Property<'_>, default_zone: &str) -> Result<i64> {
-    if let Some(utc) = prop.value.strip_suffix('Z') {
+    let val = prop.value.trim();
+    if let Some(utc) = val.strip_suffix('Z').or_else(|| val.strip_suffix('z')) {
         let utc = DateTime::strptime("%Y%m%dT%H%M%S", utc).map_err(Error::invalid)?;
         return Ok(TimeZone::UTC
             .to_zoned(utc)
@@ -258,10 +407,12 @@ fn date_time(prop: &Property<'_>, default_zone: &str) -> Result<i64> {
             .timestamp()
             .as_millisecond());
     }
-    let local = DateTime::strptime("%Y%m%dT%H%M%S", prop.value).map_err(Error::invalid)?;
-    let tz = time::zone(prop.parameter("TZID").unwrap_or(default_zone))?;
+    let local = DateTime::strptime("%Y%m%dT%H%M%S", val).map_err(Error::invalid)?;
+    let tz_param = prop.parameter("TZID");
+    let tz = time::zone(tz_param.as_deref().unwrap_or(default_zone))?;
     Ok(tz
-        .to_zoned(local)
+        .to_ambiguous_zoned(local)
+        .compatible()
         .map_err(Error::invalid)?
         .timestamp()
         .as_millisecond())

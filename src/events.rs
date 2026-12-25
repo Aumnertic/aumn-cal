@@ -509,7 +509,7 @@ fn mutate(
             )
             .optional()?;
         if let Some((original, response)) = previous {
-            if original != fingerprint {
+            if !auth::constant_time_str_eq(&original, &fingerprint) {
                 return Err(Error::conflict(
                     "Idempotency-Key is already bound to another event mutation",
                 ));
@@ -681,44 +681,91 @@ pub fn recurrence_lines(value: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 fn recurrence(fields: &EventFields, zone: &TimeZone, value: &str) -> Result<RRuleSet> {
-    let local = time::timestamp(fields.start())?.to_zoned(zone.clone());
-    let local = local.strftime("%Y%m%dT%H%M%S");
-    let zone_name = fields.timezone.as_deref().unwrap_or("UTC");
+    let raw_zone = fields.timezone.as_deref().unwrap_or("UTC");
+    let zone_name = zone
+        .iana_name()
+        .unwrap_or_else(|| time::canonical_tz_name(raw_zone));
+    let local = if fields.all_day {
+        let start_date = fields
+            .start_date
+            .as_deref()
+            .ok_or_else(|| Error::invalid("all-day events require start_date"))?;
+        format!("{}T000000", start_date.replace('-', ""))
+    } else {
+        time::timestamp(fields.start())?
+            .to_zoned(zone.clone())
+            .strftime("%Y%m%dT%H%M%S")
+            .to_string()
+    };
     let mut rule_set = format!("DTSTART;TZID={zone_name}:{local}");
     let mut count = 0;
-    for mut line in recurrence_lines(value) {
-        if ![
-            "RRULE:", "EXRULE:", "RDATE:", "RDATE;", "EXDATE:", "EXDATE;",
-        ]
-        .iter()
-        .any(|prefix| line.starts_with(prefix))
-        {
+    for raw_line in recurrence_lines(value) {
+        let Some((head, val)) = raw_line.split_once(':') else {
+            return Err(Error::invalid("invalid recurrence property"));
+        };
+        let (prop_raw, params_raw) = head.split_once(';').unwrap_or((head, ""));
+        let prop = prop_raw.to_ascii_uppercase();
+        if !matches!(prop.as_str(), "RRULE" | "EXRULE" | "RDATE" | "EXDATE") {
             return Err(Error::invalid("invalid recurrence property"));
         }
-        if line.starts_with("RDATE;VALUE=DATE:") || line.starts_with("EXDATE;VALUE=DATE:") {
-            let (property, dates) = line.split_once(";VALUE=DATE:").unwrap();
-            line = format!(
-                "{property};TZID={zone_name}:{}",
-                dates
-                    .split(',')
-                    .map(|date| format!("{date}T000000"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
-        }
-        if fields.all_day && (line.starts_with("RRULE:") || line.starts_with("EXRULE:")) {
-            line = line
-                .split(';')
-                .map(|part| {
-                    if let Some(date) = part.strip_prefix("UNTIL=").filter(|date| date.len() == 8) {
-                        format!("UNTIL={date}T235959")
+        let has_value_date = params_raw.split(';').any(|param| {
+            param
+                .split_once('=')
+                .is_some_and(|(k, v)| {
+                    k.eq_ignore_ascii_case("VALUE")
+                        && v.trim_matches('"').eq_ignore_ascii_case("DATE")
+                })
+        });
+        let line = if matches!(prop.as_str(), "RDATE" | "EXDATE") && has_value_date {
+            let expanded = val
+                .split(',')
+                .map(|date| format!("{}T000000", date.trim()))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{prop};TZID={zone_name}:{expanded}")
+        } else if matches!(prop.as_str(), "RRULE" | "EXRULE") {
+            let mut normalized_parts = Vec::new();
+            for part in val.split(';') {
+                if let Some(until_raw) = part
+                    .strip_prefix("UNTIL=")
+                    .or_else(|| part.strip_prefix("until="))
+                {
+                    if until_raw.len() == 8 && until_raw.bytes().all(|b| b.is_ascii_digit()) {
+                        let d = jiff::civil::Date::strptime("%Y%m%d", until_raw)
+                            .map_err(Error::invalid)?;
+                        let utc_until = time::end_of_day_utc_stamp(d, zone)?;
+                        normalized_parts.push(format!("UNTIL={utc_until}"));
                     } else {
-                        part.to_owned()
+                        normalized_parts.push(format!("UNTIL={until_raw}"));
+                    }
+                } else {
+                    normalized_parts.push(part.to_owned());
+                }
+            }
+            format!("{prop}:{}", normalized_parts.join(";"))
+        } else if params_raw.is_empty() {
+            format!("{prop}:{val}")
+        } else {
+            let normalized_params = params_raw
+                .split(';')
+                .map(|param| {
+                    if let Some((k, v)) = param.split_once('=')
+                        && k.eq_ignore_ascii_case("TZID")
+                    {
+                        let clean = v.trim_matches('"');
+                        let resolved = time::zone(clean)
+                            .ok()
+                            .and_then(|tz| tz.iana_name().map(str::to_owned))
+                            .unwrap_or_else(|| time::canonical_tz_name(clean).to_owned());
+                        format!("TZID={resolved}")
+                    } else {
+                        param.to_owned()
                     }
                 })
                 .collect::<Vec<_>>()
                 .join(";");
-        }
+            format!("{prop};{normalized_params}:{val}")
+        };
         rule_set.push('\n');
         rule_set.push_str(&line);
         count += 1;
