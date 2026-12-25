@@ -159,6 +159,57 @@ enum Command {
         /// Path of a new SQLite snapshot file.
         destination: PathBuf,
     },
+    /// Parse or create an event/todo from natural language (English or Chinese).
+    Quick {
+        /// Free-form natural language (e.g. "Lunch tomorrow 12:30-13:30 at Cafe #personal !p2")
+        input: String,
+        #[arg(long)]
+        propose: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Compute focus-health, category allocation, and meeting load analytics.
+    Analytics {
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
+    /// Generate a morning or evening executive briefing.
+    Briefing {
+        #[arg(long)]
+        evening: bool,
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Run the constraint-based auto-scheduler across unscheduled todos and habits.
+    Schedule {
+        #[arg(long, default_value_t = 3)]
+        days: u32,
+        #[arg(long)]
+        commit: bool,
+    },
+    /// Manage public availability booking links.
+    Booking {
+        #[command(subcommand)]
+        command: BookingCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BookingCommand {
+    List,
+    Create {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value_t = 30)]
+        duration_mins: u32,
+        #[arg(long)]
+        location: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -651,6 +702,104 @@ impl Cli {
             Command::Sync {
                 command: SyncCommand::Status,
             } => Client::send(client.request(Method::GET, &["healthz"])).await?,
+            Command::Quick {
+                input,
+                propose,
+                dry_run,
+            } => {
+                if dry_run {
+                    Client::send(
+                        client
+                            .request(Method::POST, &["v1", "nl", "parse"])
+                            .json(&json!({ "input": input, "timezone": effective_tz })),
+                    )
+                    .await?
+                } else {
+                    Client::send(
+                        client
+                            .request(Method::POST, &["v1", "nl", "quick-add"])
+                            .json(&json!({
+                                "input": input,
+                                "timezone": effective_tz,
+                                "as_proposal": propose,
+                            })),
+                    )
+                    .await?
+                }
+            }
+            Command::Analytics { days } => {
+                let now = db::now_ms();
+                let from_ms = now.saturating_sub(i64::from(days.clamp(1, 365)) * time::DAY_MS);
+                Client::send(
+                    client
+                        .request(Method::GET, &["v1", "analytics"])
+                        .query(&[("from_ms", from_ms), ("to_ms", now)]),
+                )
+                .await?
+            }
+            Command::Briefing { evening, date } => {
+                let path = if evening {
+                    &["v1", "bridge", "briefing", "evening"][..]
+                } else {
+                    &["v1", "bridge", "briefing", "morning"][..]
+                };
+                let mut req = client.request(Method::GET, path);
+                if let Some(d) = date {
+                    req = req.query(&[("date", d)]);
+                }
+                Client::send(req).await?
+            }
+            Command::Schedule { days, commit } => {
+                let from_ms = db::now_ms();
+                let to_ms = from_ms.saturating_add(i64::from(days.clamp(1, 30)) * time::DAY_MS);
+                if commit {
+                    Client::send(
+                        client
+                            .request(Method::POST, &["v1", "scheduler", "commit"])
+                            .json(&json!({
+                                "plan": { "from_ms": from_ms, "to_ms": to_ms },
+                                "as_proposals": true
+                            })),
+                    )
+                    .await?
+                } else {
+                    Client::send(
+                        client
+                            .request(Method::POST, &["v1", "scheduler", "plan"])
+                            .json(&json!({ "from_ms": from_ms, "to_ms": to_ms })),
+                    )
+                    .await?
+                }
+            }
+            Command::Booking { command } => match command {
+                BookingCommand::List => {
+                    Client::send(client.request(Method::GET, &["v1", "booking", "links"])).await?
+                }
+                BookingCommand::Create {
+                    slug,
+                    title,
+                    duration_mins,
+                    location,
+                } => {
+                    Client::send(
+                        client
+                            .request(Method::POST, &["v1", "booking", "links"])
+                            .json(&json!({
+                                "slug": slug,
+                                "title": title,
+                                "duration_mins": duration_mins,
+                                "location": location,
+                            })),
+                    )
+                    .await?
+                }
+                BookingCommand::Delete { id } => {
+                    Client::send(
+                        client.request(Method::DELETE, &["v1", "booking", "links", &id]),
+                    )
+                    .await?
+                }
+            },
             _ => unreachable!(),
         };
         let mut stdout = std::io::stdout().lock();

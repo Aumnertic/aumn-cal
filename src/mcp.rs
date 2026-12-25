@@ -225,6 +225,26 @@ const TOOLS: &[(&str, &str)] = &[
         "resolve_wakeup",
         "Acknowledge or snooze a proactive wakeup envelope by wakeup_id.",
     ),
+    (
+        "time_analytics",
+        "Compute focus-health score, category breakdown, Shannon context-switch entropy, back-to-back meeting fatigue chains, after-hours encroachment, and SVG chart over [from_ms, to_ms).",
+    ),
+    (
+        "parse_natural_language",
+        "Parse free-form English or Chinese natural-language event/todo/recurrence input without mutating the database.",
+    ),
+    (
+        "quick_add_natural",
+        "Parse and persist a natural-language event or todo (either confirmed or as a tentative proposal).",
+    ),
+    (
+        "create_booking_link",
+        "Create a public availability booking link with buffers, notice rules, and daily booking caps.",
+    ),
+    (
+        "group_find_slots",
+        "Find timezone-fair group meeting slots across the local host and multi-timezone external participants (supports RFC 5545 VFREEBUSY).",
+    ),
 ];
 
 fn tools() -> Vec<Value> {
@@ -373,6 +393,42 @@ fn tools() -> Vec<Value> {
                 json!({"wakeup_id":{"type":"string"},"snooze_mins":{"type":"integer","minimum":1,"maximum":10080}}),
                 vec!["wakeup_id"],
             ),
+            "time_analytics" => (
+                json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                  "workday_start_hour":{"type":"integer","minimum":0,"maximum":22},
+                  "workday_end_hour":{"type":"integer","minimum":1,"maximum":24},
+                  "min_focus_block_mins":{"type":"integer","minimum":15,"maximum":480}}),
+                vec!["from_ms","to_ms"],
+            ),
+            "parse_natural_language" => (
+                json!({"input":{"type":"string"},"timezone":{"type":"string"},"reference_now_ms":{"type":"integer"}}),
+                vec!["input"],
+            ),
+            "quick_add_natural" => (
+                json!({"input":{"type":"string"},"timezone":{"type":"string"},
+                  "reference_now_ms":{"type":"integer"},"as_proposal":{"type":"boolean"},
+                  "list_slug":{"type":"string"}}),
+                vec!["input"],
+            ),
+            "create_booking_link" => (
+                json!({"slug":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},
+                  "location":{"type":"string"},"category":{"type":"string"},
+                  "duration_mins":{"type":"integer","minimum":10,"maximum":480},
+                  "slot_step_mins":{"type":"integer","minimum":5,"maximum":240},
+                  "buffer_before_mins":{"type":"integer","minimum":0},"buffer_after_mins":{"type":"integer","minimum":0},
+                  "min_notice_mins":{"type":"integer","minimum":0},"max_advance_days":{"type":"integer","minimum":1,"maximum":365},
+                  "max_bookings_per_day":{"type":"integer","minimum":1},"auto_confirm":{"type":"boolean"}}),
+                vec!["slug","title","duration_mins"],
+            ),
+            "group_find_slots" => (
+                json!({"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                  "duration_mins":{"type":"integer","minimum":10,"maximum":480},
+                  "step_mins":{"type":"integer","minimum":5,"maximum":120},
+                  "include_local_host":{"type":"boolean"},
+                  "participants":{"type":"array","items":{"type":"object"}},
+                  "max_suggestions":{"type":"integer","minimum":1,"maximum":50}}),
+                vec!["from_ms","to_ms","duration_mins"],
+            ),
             _ => unreachable!(),
         };
         json!({"name":name, "description":description,
@@ -443,6 +499,7 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
             | "propose_todo"
             | "event_action"
             | "todo_action"
+            | "quick_add_natural"
     );
     let data = app
         .db
@@ -626,6 +683,40 @@ async fn invoke(app: App, actor: Actor, name: String, args: Value) -> Result<Val
                     };
                     encode(updated)
                 }
+                "time_analytics" => encode(crate::analytics_booking::compute_time_analytics(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
+                "parse_natural_language" => {
+                    let req: crate::analytics_booking::NlParseRequest = decode(args)?;
+                    let tz = req.timezone.as_deref().unwrap_or(zone);
+                    let now_ms = req.reference_now_ms.unwrap_or_else(db::now_ms);
+                    encode(crate::analytics_booking::parse_natural_language(
+                        &req.input, tz, now_ms,
+                    )?)
+                }
+                "quick_add_natural" => {
+                    let mut req: crate::analytics_booking::NlQuickAddRequest = decode(args)?;
+                    if actor == Actor::Agent {
+                        req.as_proposal = true;
+                    }
+                    encode(crate::analytics_booking::quick_add_natural_language(
+                        db, req, actor, zone, lists,
+                    )?)
+                }
+                "create_booking_link" => {
+                    actor.human()?;
+                    encode(crate::analytics_booking::create_booking_link(
+                        db,
+                        decode(args)?,
+                    )?)
+                }
+                "group_find_slots" => encode(crate::analytics_booking::find_group_meeting_slots(
+                    db,
+                    decode(args)?,
+                    zone,
+                )?),
                 _ => Err(Error::NotFound("tool")),
             }
         })

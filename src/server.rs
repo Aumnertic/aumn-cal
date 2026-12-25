@@ -117,6 +117,13 @@ pub fn router(app: App) -> Router {
         .route("/v1/bridge/wakeups", get(bridge_list_wakeups))
         .route("/v1/bridge/wakeups/{id}/ack", post(bridge_ack_wakeup))
         .route("/v1/bridge/commands", post(bridge_execute_commands))
+        .route("/v1/analytics", get(analytics_report))
+        .route("/v1/nl/parse", post(nl_parse_only))
+        .route("/v1/nl/quick-add", post(nl_quick_add))
+        .route("/v1/booking/links", get(booking_list_links).post(booking_add_link))
+        .route("/v1/booking/links/{id}", axum::routing::delete(booking_remove_link))
+        .route("/v1/freebusy/group-find", post(freebusy_group_find))
+        .route("/v1/freebusy/export", get(freebusy_export))
         .route(
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -136,6 +143,10 @@ pub fn router(app: App) -> Router {
         .route("/cal.js", get(web::javascript))
         .route("/cal-mark.svg", get(web::mark))
         .route("/cal-backdrop.jpg", get(web::backdrop))
+        .route("/book/{slug}", get(public_booking_page))
+        .route("/book/{slug}/slots", get(public_booking_slots))
+        .route("/book/{slug}/reserve", post(public_booking_reserve))
+        .route("/book/{slug}/cancel", post(public_booking_cancel))
         .route("/auth/login", get(auth_login))
         .route("/auth/callback", get(auth_callback))
         .route("/auth/session", get(auth_session))
@@ -1067,6 +1078,213 @@ async fn bridge_execute_commands(
         .await?;
     app.sync.changed();
     Ok(Json(resp))
+}
+
+async fn analytics_report(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::analytics_booking::AnalyticsQuery = query(raw)?;
+    let report = app
+        .db
+        .run(move |db| crate::analytics_booking::compute_time_analytics(db, q, &app.config.timezone))
+        .await?;
+    Ok(Json(report))
+}
+
+async fn nl_parse_only(
+    State(app): State<App>,
+    Input(input): Input<crate::analytics_booking::NlParseRequest>,
+) -> Result<impl IntoResponse> {
+    let tz = input
+        .timezone
+        .as_deref()
+        .unwrap_or(&app.config.timezone);
+    let now_ms = input.reference_now_ms.unwrap_or_else(db::now_ms);
+    let parsed = crate::analytics_booking::parse_natural_language(&input.input, tz, now_ms)?;
+    Ok(Json(parsed))
+}
+
+async fn nl_quick_add(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(mut input): Input<crate::analytics_booking::NlQuickAddRequest>,
+) -> Result<impl IntoResponse> {
+    if actor == Actor::Agent {
+        input.as_proposal = true;
+    }
+    let resp = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::quick_add_natural_language(
+                db,
+                input,
+                actor,
+                &app.config.timezone,
+                &app.config.google.task_lists,
+            )
+        })
+        .await?;
+    app.sync.changed();
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+async fn booking_list_links(State(app): State<App>) -> Result<impl IntoResponse> {
+    let links = app
+        .db
+        .run(crate::analytics_booking::list_booking_links)
+        .await?;
+    Ok(Json(json!({ "links": links })))
+}
+
+async fn booking_add_link(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::analytics_booking::NewBookingLink>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    let link = app
+        .db
+        .run(move |db| crate::analytics_booking::create_booking_link(db, input))
+        .await?;
+    Ok((StatusCode::CREATED, Json(link)))
+}
+
+async fn booking_remove_link(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    actor.human()?;
+    app.db
+        .run(move |db| crate::analytics_booking::delete_booking_link(db, &id))
+        .await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn freebusy_group_find(
+    State(app): State<App>,
+    Input(input): Input<crate::analytics_booking::GroupMeetingQuery>,
+) -> Result<impl IntoResponse> {
+    let rep = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::find_group_meeting_slots(db, input, &app.config.timezone)
+        })
+        .await?;
+    Ok(Json(rep))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FreeBusyExportQuery {
+    from_ms: i64,
+    to_ms: i64,
+    organizer_email: Option<String>,
+}
+
+async fn freebusy_export(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: FreeBusyExportQuery = query(raw)?;
+    let ics_body = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::export_host_vfreebusy_ics(
+                db,
+                q.from_ms,
+                q.to_ms,
+                q.organizer_email.as_deref(),
+            )
+        })
+        .await?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")],
+        ics_body,
+    ))
+}
+
+async fn public_booking_page(
+    State(app): State<App>,
+    Path(slug): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::analytics_booking::PublicSlotsQuery = query(raw)?;
+    let manifest = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::compute_bookable_slots(
+                db,
+                &slug,
+                q,
+                &app.config.timezone,
+                db::now_ms(),
+            )
+        })
+        .await?;
+    let html = crate::analytics_booking::render_public_booking_html(&manifest);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    ))
+}
+
+async fn public_booking_slots(
+    State(app): State<App>,
+    Path(slug): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse> {
+    let q: crate::analytics_booking::PublicSlotsQuery = query(raw)?;
+    let manifest = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::compute_bookable_slots(
+                db,
+                &slug,
+                q,
+                &app.config.timezone,
+                db::now_ms(),
+            )
+        })
+        .await?;
+    Ok(Json(manifest))
+}
+
+async fn public_booking_reserve(
+    State(app): State<App>,
+    Path(slug): Path<String>,
+    Input(input): Input<crate::analytics_booking::ReserveSlotRequest>,
+) -> Result<impl IntoResponse> {
+    let confirmation = app
+        .db
+        .run(move |db| {
+            crate::analytics_booking::reserve_public_slot(
+                db,
+                &slug,
+                input,
+                &app.config.timezone,
+                db::now_ms(),
+            )
+        })
+        .await?;
+    app.sync.changed();
+    Ok((StatusCode::CREATED, Json(confirmation)))
+}
+
+async fn public_booking_cancel(
+    State(app): State<App>,
+    Path(slug): Path<String>,
+    Input(input): Input<crate::analytics_booking::CancelBookingRequest>,
+) -> Result<impl IntoResponse> {
+    app.db
+        .run(move |db| crate::analytics_booking::cancel_public_booking(db, &slug, input))
+        .await?;
+    app.sync.changed();
+    Ok(Json(json!({ "cancelled": true })))
 }
 
 struct SocketGuard {
