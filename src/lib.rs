@@ -1,5 +1,6 @@
 pub mod access;
 pub mod auth;
+pub mod auto_scheduler;
 pub mod caldav_sync;
 pub mod cli;
 pub mod config;
