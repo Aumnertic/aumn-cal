@@ -104,6 +104,11 @@ pub fn router(app: App) -> Router {
         .route("/v1/caldav/conflicts", get(caldav_conflicts))
         .route("/v1/caldav/subscriptions", get(caldav_list_subscriptions).post(caldav_add_subscription))
         .route("/v1/caldav/subscriptions/{id}/poll", post(caldav_poll_subscription))
+        .route("/v1/scheduler/plan", post(scheduler_plan))
+        .route("/v1/scheduler/commit", post(scheduler_commit))
+        .route("/v1/scheduler/what-if", post(scheduler_what_if))
+        .route("/v1/scheduler/habits", get(scheduler_list_habits).post(scheduler_add_habit))
+        .route("/v1/scheduler/habits/{id}", axum::routing::delete(scheduler_delete_habit))
         .route(
             "/v1/import/ics",
             post(import_ics).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -844,6 +849,75 @@ async fn caldav_poll_subscription(
         crate::caldav_sync::poll_subscription_http(&app.db, &id, &app.config.timezone).await?;
     app.sync.changed();
     Ok(Json(outcome))
+}
+
+async fn scheduler_plan(
+    State(app): State<App>,
+    Input(input): Input<crate::auto_scheduler::PlanScheduleRequest>,
+) -> Result<impl IntoResponse> {
+    let plan = app
+        .db
+        .run(move |db| crate::auto_scheduler::build_plan_from_db(db, input, &app.config.timezone))
+        .await?;
+    Ok(Json(plan))
+}
+
+async fn scheduler_commit(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Input(input): Input<crate::auto_scheduler::CommitScheduleRequest>,
+) -> Result<impl IntoResponse> {
+    let (plan, committed) = app
+        .db
+        .run(move |db| {
+            crate::auto_scheduler::build_and_commit_from_db(db, input, actor, &app.config.timezone)
+        })
+        .await?;
+    app.sync.changed();
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "plan": plan, "committed": committed })),
+    ))
+}
+
+async fn scheduler_what_if(
+    State(app): State<App>,
+    Input(input): Input<crate::auto_scheduler::WhatIfRequest>,
+) -> Result<impl IntoResponse> {
+    let report = app
+        .db
+        .run(move |db| crate::auto_scheduler::run_what_if_from_db(db, input, &app.config.timezone))
+        .await?;
+    Ok(Json(report))
+}
+
+async fn scheduler_list_habits(State(app): State<App>) -> Result<impl IntoResponse> {
+    let habits = app
+        .db
+        .run(|db| crate::auto_scheduler::list_habits(db, false))
+        .await?;
+    Ok(Json(json!({ "habits": habits })))
+}
+
+async fn scheduler_add_habit(
+    State(app): State<App>,
+    Input(input): Input<crate::auto_scheduler::NewHabitRequest>,
+) -> Result<impl IntoResponse> {
+    let habit = app
+        .db
+        .run(move |db| crate::auto_scheduler::create_habit(db, input))
+        .await?;
+    Ok((StatusCode::CREATED, Json(habit)))
+}
+
+async fn scheduler_delete_habit(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    app.db
+        .run(move |db| crate::auto_scheduler::delete_habit(db, &id))
+        .await?;
+    Ok(Json(json!({ "deleted": true })))
 }
 
 struct SocketGuard {
